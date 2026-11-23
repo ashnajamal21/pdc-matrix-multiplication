@@ -1,0 +1,14 @@
+# build artifacts
+*.o
+*.out
+bin/
+sequential
+mpi_only
+openmp_only
+hybrid
+# python
+__pycache__/
+*.pyc
+.venv/
+# raw benchmark data can be large; keep plots/summaries, ignore raw CSVs by default
+results/raw/*.csv
