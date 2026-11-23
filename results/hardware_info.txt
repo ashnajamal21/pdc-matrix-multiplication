@@ -1,0 +1,27 @@
+PDC Matrix Multiplication Project — Benchmark Hardware
+=======================================================
+
+CPU: Intel(R) Core(TM) i5-1155G7 @ 2.50GHz
+  Physical cores: 4
+  Logical threads: 8 (hyperthreading, 2 threads/core)
+  Sockets: 1
+
+RAM:
+  Host (Windows) total: ~7.98 GiB (8 GB)
+  Available inside WSL2: ~3.7 GiB total, ~3.2 GiB free at setup time
+
+OS / Toolchain:
+  OS: Ubuntu (WSL2)
+  gcc/g++: 15.2.0
+  MPI: MPICH 4.3.2 (mpicc/mpic++ via update-alternatives)
+  Python: 3.14 (for benchmark analysis/plotting)
+
+Implications for this project:
+  - Logical core ceiling for "fair" (non-oversubscribed) benchmark configs: 8
+    total workers (MPI processes x OpenMP threads combined).
+  - 8192x8192 double-precision matrices require ~1.5 GiB for A+B+C alone,
+    before MPI replication of B across ranks or temporary buffers. Given
+    ~3.2 GiB free RAM inside WSL2, this is risky and not treated as a
+    mandatory benchmark size. Matrix size sweeps are capped progressively
+    (256 -> 512 -> 1024 -> 2048 -> 4096, 8192 only attempted opportunistically
+    if a memory check at runtime says it's safe).
