@@ -1,14 +1,14 @@
-# PDC benchmark web backend (minimal, sequential-only)
+# PDC benchmark web backend (sequential + openmp_only)
 
-A thin Flask API that executes the **real, existing** `src/sequential`
-binary and returns its actual stdout/stderr/exit code/time_total. It does
+A thin Flask API that executes the **real, existing** compiled binaries
+and returns their actual stdout/stderr/exit code/time_total. It does
 not simulate, re-implement, or modify the benchmark in any way.
 
 ## Scope
 
-This is the first increment: **sequential only**. OpenMP, MPI, hybrid,
-animation, a visual dashboard, and result history are not implemented
-yet.
+Implemented so far: **sequential** (increment 1) and **openmp_only**
+(increment 2). MPI, hybrid, animation, a visual dashboard, and result
+history are not implemented yet.
 
 ## Start it
 
@@ -71,10 +71,53 @@ If the binary fails (bad input, memory-safety rejection, etc.), `status`
 is `"error"`, `time_total` is `null` (never fabricated), and the real
 `raw_stderr` message is preserved.
 
+### `POST /api/openmp`
+Runs `src/openmp_only` once with the given parameters.
+
+**Request body (JSON):**
+
+| field | type | required | notes |
+|---|---|---|---|
+| `N` | int | yes | 1-20000 |
+| `seed` | int | no | default 42 |
+| `threads` | int | **yes** | must be one of 1, 2, 4, 8 |
+| `algo` | string | no | `"naive"` (default) or `"blocked"` |
+| `block_size` | int | only if `algo="blocked"` | 1-4096, default 32 |
+
+**Example request:**
+
+```bash
+curl -s -X POST http://localhost:5000/api/openmp \
+  -H "Content-Type: application/json" \
+  -d '{"N": 512, "threads": 4, "algo": "blocked", "block_size": 32}'
+```
+
+**Example response:**
+
+```json
+{
+  "status": "ok",
+  "variant": "openmp_only",
+  "params": {"N": 512, "seed": 42, "threads": 4, "algo": "blocked", "block_size": 32},
+  "time_total": 0.043833,
+  "raw_stdout": "variant=openmp_only N=512 threads=4 algo=blocked block_size=32 time_total=0.043833\n",
+  "raw_stderr": "",
+  "exit_code": 0,
+  "error": null
+}
+```
+
+`/api/sequential` and `/api/openmp` share the same execution lock, so a
+request to one blocks a concurrent request to the other, not just to
+itself -- only one benchmark subprocess ever runs at a time, system-wide.
+
 ## Known limitations
 
-- Only the sequential variant is implemented.
-- Only one execution runs at a time (a second concurrent request gets an
-  immediate 409, not a queue).
+- Only sequential and openmp_only are implemented. MPI and hybrid are
+  not yet (each has a different CLI argument order, already mapped out
+  for a future increment).
+- OpenMP thread count is restricted to {1, 2, 4, 8} for now.
+- Only one execution runs at a time, across both endpoints (a second
+  concurrent request gets an immediate 409, not a queue).
 - No request history, no charts, no animation -- this is a pure
   execute-and-return backend for now.
