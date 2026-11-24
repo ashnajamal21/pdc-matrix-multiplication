@@ -7,10 +7,13 @@ never modifies, re-implements, or simulates the benchmark -- the binary
 is the only source of truth. See webapp/README.md for how to run and
 test it.
 
-Scope so far: sequential (increment 1) and openmp_only (increment 2).
-MPI/hybrid, animation, dashboards, and CSV history are NOT part of this
-file yet -- they come later, after each backend is verified in turn.
+Scope so far: sequential (increment 1), openmp_only (increment 2), and
+mpi_only (increment 3). Hybrid, animation, dashboards, and CSV history
+are NOT part of this file yet -- they come later, after each backend is
+verified in turn.
 """
+import os
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -25,6 +28,8 @@ app = Flask(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SEQUENTIAL_BINARY = PROJECT_ROOT / "src" / "sequential"
 OPENMP_BINARY = PROJECT_ROOT / "src" / "openmp_only"
+MPI_BINARY = PROJECT_ROOT / "src" / "mpi_only"
+MPIRUN_PATH = Path("/usr/bin/mpirun")  # fixed, resolved via `which`/`readlink -f`, not looked up per-request
 
 EXECUTION_TIMEOUT_SECONDS = 120  # comfortably covers N=4096-naive (~53s measured)
 
@@ -32,6 +37,9 @@ MIN_N, MAX_N = 1, 20000
 MIN_BLOCK_SIZE, MAX_BLOCK_SIZE = 1, 4096
 VALID_ALGOS = {"naive", "blocked"}
 VALID_THREAD_COUNTS = {1, 2, 4, 8}  # initial whitelist, per Phase 2 scope
+# Matches run_benchmarks.sh's own canonical sweep ("for P in 1 2 4 8") --
+# the project's existing standard, not an invented configuration.
+VALID_PROCESS_COUNTS = {1, 2, 4, 8}
 
 # Serializes execution so only one benchmark subprocess ever runs at a time.
 execution_lock = threading.Lock()
@@ -68,6 +76,20 @@ def parse_time_total(stdout_text):
     return None
 
 
+def parse_float_token(stdout_text, key):
+    """Extract key=<float> from the binary's real stdout (e.g. mpi_only's
+    time_compute/time_comm, which sequential/openmp_only don't report).
+    Returns None, never a fabricated number, if absent/unparseable."""
+    prefix = f"{key}="
+    for token in stdout_text.split():
+        if token.startswith(prefix):
+            try:
+                return float(token[len(prefix):])
+            except ValueError:
+                return None
+    return None
+
+
 @app.route("/", methods=["GET"])
 def index():
     return jsonify({
@@ -76,6 +98,7 @@ def index():
         "endpoints": {
             "POST /api/sequential": "run the sequential benchmark",
             "POST /api/openmp": "run the openmp_only benchmark",
+            "POST /api/mpi": "run the mpi_only benchmark",
         },
     })
 
@@ -246,6 +269,107 @@ def run_openmp():
         "raw_stderr": completed.stderr,
         "exit_code": completed.returncode,
         "error": None if completed.returncode == 0
+                 else "binary exited with a non-zero status; see raw_stderr",
+    })
+
+
+@app.route("/api/mpi", methods=["POST"])
+def run_mpi():
+    if not MPI_BINARY.is_file():
+        return error_response(
+            f"mpi_only binary not found at {MPI_BINARY} -- run 'make mpi_only' first",
+            status_code=500, variant="mpi_only",
+        )
+    if not MPIRUN_PATH.is_file():
+        return error_response(
+            f"mpirun not found at {MPIRUN_PATH}", status_code=500, variant="mpi_only",
+        )
+
+    body = request.get_json(silent=True) or {}
+
+    if "N" not in body or body["N"] is None:
+        return error_response("N is required", variant="mpi_only")
+    n_value, n_error = parse_validated_int(body["N"], "N", MIN_N, MAX_N)
+    if n_error:
+        return error_response(n_error, variant="mpi_only")
+
+    seed_value, seed_error = parse_validated_int(body.get("seed", 42), "seed",
+                                                  -2_147_483_648, 2_147_483_647)
+    if seed_error:
+        return error_response(seed_error, variant="mpi_only")
+
+    if "processes" not in body or body["processes"] is None:
+        return error_response("processes is required", variant="mpi_only")
+    try:
+        processes_value = int(body["processes"])
+    except (TypeError, ValueError):
+        return error_response(f"processes must be an integer, got {body['processes']!r}",
+                               variant="mpi_only")
+    if processes_value not in VALID_PROCESS_COUNTS:
+        return error_response(
+            f"processes must be one of {sorted(VALID_PROCESS_COUNTS)}, got {processes_value}",
+            variant="mpi_only",
+        )
+
+    # mpi_only.c has no algo/block_size concept at all -- confirmed from
+    # source, it is naive-only by design. Report that truthfully instead
+    # of inventing a capability the binary doesn't have.
+    params = {"N": n_value, "seed": seed_value, "processes": processes_value,
+              "algo": "naive", "block_size": None}
+
+    # Exact command the existing scripts already use:
+    # mpirun -n <P> <mpi_only> <N> <seed> <dump_file>. dump_file is always
+    # "" (skip) -- never exposed to the caller, by design.
+    args = [str(MPIRUN_PATH), "-n", str(processes_value), str(MPI_BINARY),
+            str(n_value), str(seed_value), ""]
+
+    if not execution_lock.acquire(blocking=False):
+        return error_response(
+            "another benchmark execution is already running; try again shortly",
+            status_code=409, params=params, variant="mpi_only",
+        )
+
+    try:
+        proc = subprocess.Popen(
+            args,
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,  # own process group: mpirun + every
+                                     # rank it spawns can be killed together
+        )
+        try:
+            stdout_text, stderr_text = proc.communicate(timeout=EXECUTION_TIMEOUT_SECONDS)
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired:
+            # A plain proc.kill() only SIGKILLs mpirun itself; since
+            # SIGKILL can't be caught, a dying mpirun gets no chance to
+            # forward it to the rank processes it spawned via Hydra, which
+            # could leave them running. Kill the whole process group instead.
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            return error_response(
+                f"execution exceeded the {EXECUTION_TIMEOUT_SECONDS}s timeout and was terminated",
+                status_code=504, params=params, variant="mpi_only",
+            )
+    finally:
+        execution_lock.release()
+
+    return jsonify({
+        "status": "ok" if returncode == 0 else "error",
+        "variant": "mpi_only",
+        "params": params,
+        "time_total": parse_time_total(stdout_text),
+        "time_compute": parse_float_token(stdout_text, "time_compute"),
+        "time_comm": parse_float_token(stdout_text, "time_comm"),
+        "raw_stdout": stdout_text,
+        "raw_stderr": stderr_text,
+        "exit_code": returncode,
+        "error": None if returncode == 0
                  else "binary exited with a non-zero status; see raw_stderr",
     })
 

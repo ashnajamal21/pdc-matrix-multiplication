@@ -1,4 +1,4 @@
-# PDC benchmark web backend (sequential + openmp_only)
+# PDC benchmark web backend (sequential + openmp_only + mpi_only)
 
 A thin Flask API that executes the **real, existing** compiled binaries
 and returns their actual stdout/stderr/exit code/time_total. It does
@@ -6,9 +6,9 @@ not simulate, re-implement, or modify the benchmark in any way.
 
 ## Scope
 
-Implemented so far: **sequential** (increment 1) and **openmp_only**
-(increment 2). MPI, hybrid, animation, a visual dashboard, and result
-history are not implemented yet.
+Implemented so far: **sequential** (increment 1), **openmp_only**
+(increment 2), and **mpi_only** (increment 3). Hybrid, animation, a
+visual dashboard, and result history are not implemented yet.
 
 ## Start it
 
@@ -107,17 +107,64 @@ curl -s -X POST http://localhost:5000/api/openmp \
 }
 ```
 
-`/api/sequential` and `/api/openmp` share the same execution lock, so a
-request to one blocks a concurrent request to the other, not just to
-itself -- only one benchmark subprocess ever runs at a time, system-wide.
+### `POST /api/mpi`
+Runs `mpirun -n <processes> src/mpi_only <N> <seed> ""` once. Note:
+`mpi_only.c` has no algorithm/block-size concept at all (naive-only by
+design) -- `algo` always reports `"naive"` and `block_size` is always
+`null` in the response, since that's the truth, not a limitation of this
+API.
+
+**Request body (JSON):**
+
+| field | type | required | notes |
+|---|---|---|---|
+| `N` | int | yes | 1-20000 |
+| `seed` | int | no | default 42 |
+| `processes` | int | **yes** | must be one of 1, 2, 4, 8 (matches `run_benchmarks.sh`'s own canonical sweep) |
+
+**Example request:**
+
+```bash
+curl -s -X POST http://localhost:5000/api/mpi \
+  -H "Content-Type: application/json" \
+  -d '{"N": 512, "processes": 4}'
+```
+
+**Example response:**
+
+```json
+{
+  "status": "ok",
+  "variant": "mpi_only",
+  "params": {"N": 512, "seed": 42, "processes": 4, "algo": "naive", "block_size": null},
+  "time_total": 0.044911,
+  "time_compute": 0.039752,
+  "time_comm": 0.009925,
+  "raw_stdout": "variant=mpi_only N=512 processes=4 time_total=0.044911 time_compute=0.039752 time_comm=0.009925\n",
+  "raw_stderr": "",
+  "exit_code": 0,
+  "error": null
+}
+```
+
+`mpirun` is launched in its own process group (`start_new_session=True`)
+specifically so that a timeout can kill the **entire** MPI job -- `mpirun`
+and every rank process it spawned -- via `os.killpg(...)`, rather than
+only killing the `mpirun` process itself and risking orphaned ranks.
+
+All three endpoints (`/api/sequential`, `/api/openmp`, `/api/mpi`) share
+the same execution lock, so a request to any one of them blocks a
+concurrent request to any other -- only one benchmark subprocess (or MPI
+job) ever runs at a time, system-wide.
 
 ## Known limitations
 
-- Only sequential and openmp_only are implemented. MPI and hybrid are
-  not yet (each has a different CLI argument order, already mapped out
-  for a future increment).
-- OpenMP thread count is restricted to {1, 2, 4, 8} for now.
-- Only one execution runs at a time, across both endpoints (a second
+- Sequential, openmp_only, and mpi_only are implemented. Hybrid is not
+  yet (it has its own CLI argument order, already mapped out for a
+  future increment).
+- OpenMP thread count and MPI process count are each restricted to
+  {1, 2, 4, 8} for now.
+- Only one execution runs at a time, across all endpoints (a second
   concurrent request gets an immediate 409, not a queue).
 - No request history, no charts, no animation -- this is a pure
   execute-and-return backend for now.
