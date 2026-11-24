@@ -8,7 +8,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <N> [seed]\n", argv[0]);
+        fprintf(stderr, "usage: %s <N> [seed] [dump_file]\n", argv[0]);
         return 1;
     }
     int N = atoi(argv[1]);
@@ -35,6 +35,15 @@ int main(int argc, char **argv) {
     double t1 = omp_get_wtime();
 
     printf("variant=sequential N=%d time_total=%.6f\n", N, t1 - t0);
+
+    if (argc >= 4 && argv[3][0] != '\0') {
+        /* optional: dump C to a file for correctness comparison */
+        FILE *f = fopen(argv[3], "wb");
+        if (f) {
+            fwrite(C, sizeof(double), (size_t)N * N, f);
+            fclose(f);
+        }
+    }
 
     free_matrix(A);
     free_matrix(B);
