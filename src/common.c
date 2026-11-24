@@ -64,6 +64,29 @@ void multiply_naive(const double *A, const double *B, double *C, int N) {
     }
 }
 
+void multiply_blocked(const double *A_rows, const double *B, double *C_rows,
+                       int num_rows, int N, int block_size) {
+    memset(C_rows, 0, (size_t)num_rows * (size_t)N * sizeof(double));
+
+    for (int ii = 0; ii < num_rows; ii += block_size) {
+        int i_max = (ii + block_size < num_rows) ? ii + block_size : num_rows;
+        for (int kk = 0; kk < N; kk += block_size) {
+            int k_max = (kk + block_size < N) ? kk + block_size : N;
+            for (int jj = 0; jj < N; jj += block_size) {
+                int j_max = (jj + block_size < N) ? jj + block_size : N;
+                for (int i = ii; i < i_max; i++) {
+                    for (int k = kk; k < k_max; k++) {
+                        double a = A_rows[(size_t)i * N + k];
+                        for (int j = jj; j < j_max; j++) {
+                            C_rows[(size_t)i * N + j] += a * B[(size_t)k * N + j];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 size_t get_available_memory_bytes(void) {
     size_t available = 0;
 

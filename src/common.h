@@ -30,6 +30,18 @@ int compare_matrices(const double *A, const double *B, int N, double tol,
  * function zeroes it internally for convenience). */
 void multiply_naive(const double *A, const double *B, double *C, int N);
 
+/* Cache-blocked (tiled) i-k-j multiply: C_rows = A_rows * B, where A_rows
+ * and C_rows hold `num_rows` rows (row-major, N doubles per row) rather
+ * than necessarily the full N rows -- pass num_rows=N with full A/C for an
+ * ordinary single-process multiply, or a row-subset (one MPI rank's local
+ * rows, or one OpenMP thread's row range) so the same kernel is reusable
+ * by every variant instead of being re-inlined per caller. Zeroes C_rows
+ * internally. Handles num_rows/N not evenly divisible by block_size via
+ * clamped tile bounds. block_size must be positive -- that is a
+ * precondition validated by callers' CLI parsing, not re-checked here. */
+void multiply_blocked(const double *A_rows, const double *B, double *C_rows,
+                       int num_rows, int N, int block_size);
+
 /* Checks whether N is small enough to safely allocate 3 NxN double matrices
  * (A, B, C) without exceeding `max_fraction` of currently available system
  * RAM (read from /proc/meminfo). Returns 1 if safe, 0 if not.
