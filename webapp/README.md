@@ -1,4 +1,4 @@
-# PDC benchmark web backend (sequential + openmp_only + mpi_only)
+# PDC benchmark web backend (sequential + openmp_only + mpi_only + hybrid)
 
 A thin Flask API that executes the **real, existing** compiled binaries
 and returns their actual stdout/stderr/exit code/time_total. It does
@@ -6,9 +6,10 @@ not simulate, re-implement, or modify the benchmark in any way.
 
 ## Scope
 
-Implemented so far: **sequential** (increment 1), **openmp_only**
-(increment 2), and **mpi_only** (increment 3). Hybrid, animation, a
-visual dashboard, and result history are not implemented yet.
+All four variants are implemented: **sequential** (increment 1),
+**openmp_only** (increment 2), **mpi_only** (increment 3), and
+**hybrid** (increment 4). Animation, a visual dashboard, and result
+history are not implemented yet.
 
 ## Start it
 
@@ -152,18 +153,74 @@ specifically so that a timeout can kill the **entire** MPI job -- `mpirun`
 and every rank process it spawned -- via `os.killpg(...)`, rather than
 only killing the `mpirun` process itself and risking orphaned ranks.
 
-All three endpoints (`/api/sequential`, `/api/openmp`, `/api/mpi`) share
-the same execution lock, so a request to any one of them blocks a
-concurrent request to any other -- only one benchmark subprocess (or MPI
-job) ever runs at a time, system-wide.
+### `POST /api/hybrid`
+Runs `mpirun -n <processes> src/hybrid <N> <seed> <threads> <block_size> ""`
+once. Note: `hybrid.c` has no naive path at all -- it is always blocked
+by design -- so `algo` always reports `"blocked"`.
+
+**Request body (JSON):**
+
+| field | type | required | notes |
+|---|---|---|---|
+| `N` | int | yes | 1-20000 |
+| `seed` | int | no | default 42 |
+| `processes` | int | **yes** | part of a combo, see below |
+| `threads` | int | **yes** | part of a combo, see below |
+| `block_size` | int | no | 1-4096, default 32 |
+
+`(processes, threads)` must be one of these four combinations -- the
+exact set `run_benchmarks.sh`'s own canonical sweep uses, not an
+invented cross-product:
+
+```
+(1, 1), (2, 1), (2, 2), (2, 4)
+```
+
+**Example request:**
+
+```bash
+curl -s -X POST http://localhost:5000/api/hybrid \
+  -H "Content-Type: application/json" \
+  -d '{"N": 512, "processes": 2, "threads": 2, "block_size": 32}'
+```
+
+**Example response:**
+
+```json
+{
+  "status": "ok",
+  "variant": "hybrid",
+  "params": {"N": 512, "seed": 42, "processes": 2, "threads": 2, "algo": "blocked", "block_size": 32},
+  "time_total": 0.038249,
+  "time_compute": 0.034774,
+  "time_comm": 0.003475,
+  "raw_stdout": "variant=hybrid N=512 processes=2 threads=2 block_size=32 time_total=0.038249 time_compute=0.034774 time_comm=0.003475\n",
+  "raw_stderr": "",
+  "exit_code": 0,
+  "error": null
+}
+```
+
+If `processes x threads` exceeds this machine's logical core count, the
+real binary prints an oversubscription warning to stderr (preserved
+verbatim in `raw_stderr`) but still completes -- none of the four
+whitelisted combos trigger this, since all stay at or under 8 workers.
+
+All four endpoints (`/api/sequential`, `/api/openmp`, `/api/mpi`,
+`/api/hybrid`) share the same execution lock, so a request to any one of
+them blocks a concurrent request to any other -- only one benchmark
+subprocess (or MPI job) ever runs at a time, system-wide. `/api/mpi` and
+`/api/hybrid` additionally launch their `mpirun` process in its own
+process group (`start_new_session=True`), so a timeout kills the
+**entire** job -- `mpirun` and every rank process it spawned -- via
+`os.killpg(...)`, not just the `mpirun` process itself.
 
 ## Known limitations
 
-- Sequential, openmp_only, and mpi_only are implemented. Hybrid is not
-  yet (it has its own CLI argument order, already mapped out for a
-  future increment).
+- All four variants (sequential, openmp_only, mpi_only, hybrid) are
+  implemented.
 - OpenMP thread count and MPI process count are each restricted to
-  {1, 2, 4, 8} for now.
+  {1, 2, 4, 8}; hybrid is restricted to the 4 combos listed above.
 - Only one execution runs at a time, across all endpoints (a second
   concurrent request gets an immediate 409, not a queue).
 - No request history, no charts, no animation -- this is a pure

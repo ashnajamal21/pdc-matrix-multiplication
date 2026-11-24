@@ -7,10 +7,10 @@ never modifies, re-implements, or simulates the benchmark -- the binary
 is the only source of truth. See webapp/README.md for how to run and
 test it.
 
-Scope so far: sequential (increment 1), openmp_only (increment 2), and
-mpi_only (increment 3). Hybrid, animation, dashboards, and CSV history
-are NOT part of this file yet -- they come later, after each backend is
-verified in turn.
+Scope so far: sequential (increment 1), openmp_only (increment 2),
+mpi_only (increment 3), and hybrid (increment 4) -- all four variants
+are now covered. Animation, dashboards, and CSV history are NOT part of
+this file yet.
 """
 import os
 import signal
@@ -29,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SEQUENTIAL_BINARY = PROJECT_ROOT / "src" / "sequential"
 OPENMP_BINARY = PROJECT_ROOT / "src" / "openmp_only"
 MPI_BINARY = PROJECT_ROOT / "src" / "mpi_only"
+HYBRID_BINARY = PROJECT_ROOT / "src" / "hybrid"
 MPIRUN_PATH = Path("/usr/bin/mpirun")  # fixed, resolved via `which`/`readlink -f`, not looked up per-request
 
 EXECUTION_TIMEOUT_SECONDS = 120  # comfortably covers N=4096-naive (~53s measured)
@@ -40,6 +41,11 @@ VALID_THREAD_COUNTS = {1, 2, 4, 8}  # initial whitelist, per Phase 2 scope
 # Matches run_benchmarks.sh's own canonical sweep ("for P in 1 2 4 8") --
 # the project's existing standard, not an invented configuration.
 VALID_PROCESS_COUNTS = {1, 2, 4, 8}
+# The exact (processes, threads) pairs run_benchmarks.sh's hybrid sweep
+# uses (its own comment: "W=P*T sweeps 1,2,4,8 with P=2 fixed from W=2
+# up") -- a curated set, not a free cross-product of process/thread
+# whitelists, since e.g. (8,8) was never run or validated by the project.
+VALID_HYBRID_COMBOS = {(1, 1), (2, 1), (2, 2), (2, 4)}
 
 # Serializes execution so only one benchmark subprocess ever runs at a time.
 execution_lock = threading.Lock()
@@ -99,6 +105,7 @@ def index():
             "POST /api/sequential": "run the sequential benchmark",
             "POST /api/openmp": "run the openmp_only benchmark",
             "POST /api/mpi": "run the mpi_only benchmark",
+            "POST /api/hybrid": "run the hybrid MPI+OpenMP benchmark",
         },
     })
 
@@ -362,6 +369,119 @@ def run_mpi():
     return jsonify({
         "status": "ok" if returncode == 0 else "error",
         "variant": "mpi_only",
+        "params": params,
+        "time_total": parse_time_total(stdout_text),
+        "time_compute": parse_float_token(stdout_text, "time_compute"),
+        "time_comm": parse_float_token(stdout_text, "time_comm"),
+        "raw_stdout": stdout_text,
+        "raw_stderr": stderr_text,
+        "exit_code": returncode,
+        "error": None if returncode == 0
+                 else "binary exited with a non-zero status; see raw_stderr",
+    })
+
+
+@app.route("/api/hybrid", methods=["POST"])
+def run_hybrid():
+    if not HYBRID_BINARY.is_file():
+        return error_response(
+            f"hybrid binary not found at {HYBRID_BINARY} -- run 'make hybrid' first",
+            status_code=500, variant="hybrid",
+        )
+    if not MPIRUN_PATH.is_file():
+        return error_response(
+            f"mpirun not found at {MPIRUN_PATH}", status_code=500, variant="hybrid",
+        )
+
+    body = request.get_json(silent=True) or {}
+
+    if "N" not in body or body["N"] is None:
+        return error_response("N is required", variant="hybrid")
+    n_value, n_error = parse_validated_int(body["N"], "N", MIN_N, MAX_N)
+    if n_error:
+        return error_response(n_error, variant="hybrid")
+
+    seed_value, seed_error = parse_validated_int(body.get("seed", 42), "seed",
+                                                  -2_147_483_648, 2_147_483_647)
+    if seed_error:
+        return error_response(seed_error, variant="hybrid")
+
+    if "processes" not in body or body["processes"] is None:
+        return error_response("processes is required", variant="hybrid")
+    try:
+        processes_value = int(body["processes"])
+    except (TypeError, ValueError):
+        return error_response(f"processes must be an integer, got {body['processes']!r}",
+                               variant="hybrid")
+
+    if "threads" not in body or body["threads"] is None:
+        return error_response("threads is required", variant="hybrid")
+    try:
+        threads_value = int(body["threads"])
+    except (TypeError, ValueError):
+        return error_response(f"threads must be an integer, got {body['threads']!r}",
+                               variant="hybrid")
+
+    if (processes_value, threads_value) not in VALID_HYBRID_COMBOS:
+        return error_response(
+            f"(processes, threads)={(processes_value, threads_value)} is not a supported "
+            f"combination; supported combinations are {sorted(VALID_HYBRID_COMBOS)}",
+            variant="hybrid",
+        )
+
+    # hybrid.c has no algo concept at all -- confirmed from source, it is
+    # always blocked by design. block_size is real and accepted.
+    block_size_value, bs_error = parse_validated_int(
+        body.get("block_size", 32), "block_size", MIN_BLOCK_SIZE, MAX_BLOCK_SIZE)
+    if bs_error:
+        return error_response(bs_error, variant="hybrid")
+
+    params = {"N": n_value, "seed": seed_value, "processes": processes_value,
+              "threads": threads_value, "algo": "blocked", "block_size": block_size_value}
+
+    # Exact argv the existing scripts already use:
+    # mpirun -n <P> <hybrid> <N> <seed> <num_threads> <block_size> <dump_file>.
+    # Note block_size comes BEFORE dump_file here, unlike sequential/openmp.
+    # dump_file is always "" (skip) -- never exposed to the caller, by design.
+    args = [str(MPIRUN_PATH), "-n", str(processes_value), str(HYBRID_BINARY),
+            str(n_value), str(seed_value), str(threads_value), str(block_size_value), ""]
+
+    if not execution_lock.acquire(blocking=False):
+        return error_response(
+            "another benchmark execution is already running; try again shortly",
+            status_code=409, params=params, variant="hybrid",
+        )
+
+    try:
+        proc = subprocess.Popen(
+            args,
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,  # own process group, same reason as
+                                     # /api/mpi: mpirun + every rank it
+                                     # spawns must be killable together
+        )
+        try:
+            stdout_text, stderr_text = proc.communicate(timeout=EXECUTION_TIMEOUT_SECONDS)
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            return error_response(
+                f"execution exceeded the {EXECUTION_TIMEOUT_SECONDS}s timeout and was terminated",
+                status_code=504, params=params, variant="hybrid",
+            )
+    finally:
+        execution_lock.release()
+
+    return jsonify({
+        "status": "ok" if returncode == 0 else "error",
+        "variant": "hybrid",
         "params": params,
         "time_total": parse_time_total(stdout_text),
         "time_compute": parse_float_token(stdout_text, "time_compute"),
