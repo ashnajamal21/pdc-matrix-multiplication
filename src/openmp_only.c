@@ -12,9 +12,41 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s <N> [seed] [num_threads] [dump_file]\n", argv[0]);
         return 1;
     }
-    int N = atoi(argv[1]);
-    unsigned seed = (argc >= 3) ? (unsigned)atoi(argv[2]) : 42u;
-    int num_threads = (argc >= 4) ? atoi(argv[3]) : 0; /* 0 => leave OMP_NUM_THREADS/default alone */
+    int N;
+    if (!parse_int(argv[1], &N)) {
+        fprintf(stderr, "openmp_only: invalid N '%s' (must be an integer)\n", argv[1]);
+        return 1;
+    }
+    if (N <= 0) {
+        fprintf(stderr, "openmp_only: N must be positive, got %d\n", N);
+        return 1;
+    }
+
+    unsigned seed = 42u;
+    if (argc >= 3) {
+        int seed_val;
+        if (!parse_int(argv[2], &seed_val)) {
+            fprintf(stderr, "openmp_only: invalid seed '%s' (must be an integer)\n", argv[2]);
+            return 1;
+        }
+        seed = (unsigned)seed_val;
+    }
+
+    int num_threads = 0; /* 0 => leave OMP_NUM_THREADS/default alone */
+    if (argc >= 4 && argv[3][0] != '\0') {
+        int t;
+        if (!parse_int(argv[3], &t)) {
+            fprintf(stderr, "openmp_only: invalid num_threads '%s' (must be an integer)\n",
+                    argv[3]);
+            return 1;
+        }
+        if (t < 0) {
+            fprintf(stderr,
+                    "openmp_only: num_threads must be >= 0 (0 means use default), got %d\n", t);
+            return 1;
+        }
+        num_threads = t;
+    }
 
     if (num_threads > 0) {
         omp_set_num_threads(num_threads);

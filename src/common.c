@@ -5,6 +5,8 @@
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
+#include <errno.h>
+#include <limits.h>
 
 double *alloc_matrix(int N) {
     double *M = (double *)malloc((size_t)N * (size_t)N * sizeof(double));
@@ -13,6 +15,10 @@ double *alloc_matrix(int N) {
         exit(1);
     }
     return M;
+}
+
+double *alloc_matrix_checked(int N) {
+    return (double *)malloc((size_t)N * (size_t)N * sizeof(double));
 }
 
 void free_matrix(double *M) {
@@ -58,9 +64,7 @@ void multiply_naive(const double *A, const double *B, double *C, int N) {
     }
 }
 
-int memory_check(int N, double max_fraction, size_t *required_bytes_out,
-                  size_t *available_bytes_out) {
-    size_t required = 3ULL * (size_t)N * (size_t)N * sizeof(double);
+size_t get_available_memory_bytes(void) {
     size_t available = 0;
 
     FILE *f = fopen("/proc/meminfo", "r");
@@ -75,6 +79,14 @@ int memory_check(int N, double max_fraction, size_t *required_bytes_out,
         }
         fclose(f);
     }
+
+    return available;
+}
+
+int memory_check(int N, double max_fraction, size_t *required_bytes_out,
+                  size_t *available_bytes_out) {
+    size_t required = 3ULL * (size_t)N * (size_t)N * sizeof(double);
+    size_t available = get_available_memory_bytes();
 
     if (required_bytes_out) *required_bytes_out = required;
     if (available_bytes_out) *available_bytes_out = available;
@@ -100,4 +112,21 @@ void csv_append(const char *path, const char *header, const char *line) {
     }
     fprintf(f, "%s\n", line);
     fclose(f);
+}
+
+int parse_int(const char *str, int *out) {
+    if (str == NULL || str[0] == '\0') {
+        return 0;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    long val = strtol(str, &endptr, 10);
+    if (*endptr != '\0') {
+        return 0; /* trailing non-numeric characters */
+    }
+    if (errno == ERANGE || val > INT_MAX || val < INT_MIN) {
+        return 0;
+    }
+    *out = (int)val;
+    return 1;
 }

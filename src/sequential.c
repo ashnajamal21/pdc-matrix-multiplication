@@ -11,8 +11,25 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s <N> [seed] [dump_file]\n", argv[0]);
         return 1;
     }
-    int N = atoi(argv[1]);
-    unsigned seed = (argc >= 3) ? (unsigned)atoi(argv[2]) : 42u;
+    int N;
+    if (!parse_int(argv[1], &N)) {
+        fprintf(stderr, "sequential: invalid N '%s' (must be an integer)\n", argv[1]);
+        return 1;
+    }
+    if (N <= 0) {
+        fprintf(stderr, "sequential: N must be positive, got %d\n", N);
+        return 1;
+    }
+
+    unsigned seed = 42u;
+    if (argc >= 3) {
+        int seed_val;
+        if (!parse_int(argv[2], &seed_val)) {
+            fprintf(stderr, "sequential: invalid seed '%s' (must be an integer)\n", argv[2]);
+            return 1;
+        }
+        seed = (unsigned)seed_val;
+    }
 
     size_t required, available;
     if (!memory_check(N, 0.7, &required, &available)) {

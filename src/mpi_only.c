@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <mpi.h>
-#include <omp.h> /* omp_get_wtime() only, for timing consistency */
 #include "common.h"
 
 /* Computes how many rows each of `size` ranks gets for an NxN matrix,
@@ -30,40 +29,130 @@ int main(int argc, char **argv) {
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
     if (argc < 2) {
-        if (rank == 0) fprintf(stderr, "usage: %s <N> [seed]\n", argv[0]);
+        if (rank == 0) fprintf(stderr, "usage: %s <N> [seed] [dump_file]\n", argv[0]);
         MPI_Finalize();
         return 1;
     }
-    int N = atoi(argv[1]);
-    unsigned seed = (argc >= 3) ? (unsigned)atoi(argv[2]) : 42u;
 
-    if (!memory_check(N, 0.7, NULL, NULL)) {
+    int N;
+    int n_ok = parse_int(argv[1], &N);
+    if (!n_ok || N <= 0) {
         if (rank == 0) {
-            size_t req, avail;
-            memory_check(N, 0.7, &req, &avail);
-            fprintf(stderr,
-                    "mpi_only: refusing N=%d, needs ~%.2f MiB but only ~%.2f MiB "
-                    "available (70%% safety margin)\n",
-                    N, req / 1048576.0, avail / 1048576.0);
+            if (!n_ok) {
+                fprintf(stderr, "mpi_only: invalid N '%s' (must be an integer)\n", argv[1]);
+            } else {
+                fprintf(stderr, "mpi_only: N must be positive, got %d\n", N);
+            }
         }
         MPI_Finalize();
         return 1;
     }
 
-    int *counts = (int *)malloc(size * sizeof(int));
-    int *displs = (int *)malloc(size * sizeof(int));
-    compute_row_distribution(N, size, counts, displs);
-    int my_rows = counts[rank] / N;
+    unsigned seed = 42u;
+    if (argc >= 3) {
+        int seed_val;
+        if (!parse_int(argv[2], &seed_val)) {
+            if (rank == 0) {
+                fprintf(stderr, "mpi_only: invalid seed '%s' (must be an integer)\n", argv[2]);
+            }
+            MPI_Finalize();
+            return 1;
+        }
+        seed = (unsigned)seed_val;
+    }
 
-    double *A = NULL, *C = NULL;
-    double *B = alloc_matrix(N); /* every rank needs the full B */
+    /* Coordinated aggregate memory preflight, sized from what each rank
+     * actually allocates rather than a flat single-process estimate times
+     * the rank count: rank 0 holds A+C (N*N each); every rank (including
+     * rank 0) holds one full copy of B (N*N); and the local row buffers
+     * A_local/C_local, summed across *all* ranks, total exactly 2*N*N
+     * elements regardless of how unevenly the rows split (every row is
+     * accounted for exactly once). counts[]/displs[] (2*size ints) are
+     * included as the communication bookkeeping buffers; MPI's own internal
+     * staging buffers for the collectives are implementation-internal and
+     * not counted. */
+    size_t required = (size_t)N * (size_t)N * (size_t)(size + 4) * sizeof(double)
+                     + 2ULL * (size_t)size * sizeof(int);
+
+    unsigned long long local_avail_ull = (unsigned long long)get_available_memory_bytes();
+    unsigned long long min_avail_ull;
+    MPI_Allreduce(&local_avail_ull, &min_avail_ull, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN,
+                  MPI_COMM_WORLD);
+    size_t min_available = (size_t)min_avail_ull;
+
+    int approved = 0;
+    if (rank == 0) {
+        if (min_available == 0) {
+            fprintf(stderr,
+                    "mpi_only: warning, could not determine available RAM on all ranks\n");
+            approved = 1;
+        } else {
+            approved = ((double)required <= 0.7 * (double)min_available);
+            if (!approved) {
+                fprintf(stderr,
+                        "mpi_only: refusing N=%d with %d ranks, aggregate needs ~%.2f MiB "
+                        "but only ~%.2f MiB available on the tightest rank (70%% safety "
+                        "margin)\n",
+                        N, size, required / 1048576.0, min_available / 1048576.0);
+            }
+        }
+    }
+    MPI_Bcast(&approved, 1, MPI_INT, 0, MPI_COMM_WORLD);
+
+    if (!approved) {
+        MPI_Finalize();
+        return 1;
+    }
+
+    int *counts = (int *)malloc((size_t)size * sizeof(int));
+    int *displs = (int *)malloc((size_t)size * sizeof(int));
+    int local_alloc_ok = (counts != NULL && displs != NULL);
+
+    int my_rows = 0;
+    if (local_alloc_ok) {
+        compute_row_distribution(N, size, counts, displs);
+        my_rows = counts[rank] / N;
+    }
+
+    double *B = alloc_matrix_checked(N); /* every rank needs the full B */
+    if (!B) local_alloc_ok = 0;
+
     size_t local_rows_alloc = (size_t)(my_rows > 0 ? my_rows : 1);
     double *A_local = (double *)malloc(local_rows_alloc * N * sizeof(double));
     double *C_local = (double *)malloc(local_rows_alloc * N * sizeof(double));
+    if (!A_local || !C_local) local_alloc_ok = 0;
+
+    double *A = NULL, *C = NULL;
+    if (rank == 0) {
+        A = alloc_matrix_checked(N);
+        C = alloc_matrix_checked(N);
+        if (!A || !C) local_alloc_ok = 0;
+    }
+
+    /* Coordinate allocation failures the same way as the memory preflight:
+     * every rank must agree before any rank enters Scatterv/Bcast/Gatherv,
+     * otherwise a rank that failed would never show up to the collective
+     * and the surviving ranks would hang forever waiting for it. */
+    int global_alloc_ok;
+    MPI_Allreduce(&local_alloc_ok, &global_alloc_ok, 1, MPI_INT, MPI_LAND, MPI_COMM_WORLD);
+
+    if (!global_alloc_ok) {
+        if (rank == 0) {
+            fprintf(stderr, "mpi_only: memory allocation failed on at least one rank, "
+                            "aborting\n");
+        }
+        if (A) free_matrix(A);
+        if (C) free_matrix(C);
+        if (B) free_matrix(B);
+        free(A_local);
+        free(C_local);
+        free(counts);
+        free(displs);
+        MPI_Finalize();
+        return 1;
+    }
 
     if (rank == 0) {
-        A = alloc_matrix(N);
-        C = alloc_matrix(N);
         init_matrix(A, N, seed);
         init_matrix(B, N, seed + 1);
     }
