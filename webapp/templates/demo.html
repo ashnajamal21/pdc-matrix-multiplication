@@ -21,7 +21,15 @@
   <section class="panel">
     <form id="run-form">
       <div class="field-row">
-        <label>N <input type="number" id="field-N" min="1" max="20000" value="512" required></label>
+        <label>N
+          <select id="field-N">
+            <option value="256">256</option>
+            <option value="512" selected>512</option>
+            <option value="1024">1024</option>
+            <option value="2048">2048</option>
+            <option value="4096">4096</option>
+          </select>
+        </label>
         <label>seed <input type="number" id="field-seed" value="42"></label>
       </div>
 
