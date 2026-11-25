@@ -8,9 +8,11 @@ is the only source of truth. See webapp/README.md for how to run and
 test it.
 
 Scope so far: sequential (increment 1), openmp_only (increment 2),
-mpi_only (increment 3), and hybrid (increment 4) -- all four variants
-are now covered. Animation, dashboards, and CSV history are NOT part of
-this file yet.
+mpi_only (increment 3), hybrid (increment 4) -- all four variants are
+covered -- and a visual frontend at GET /demo (increment 5) with
+per-variant animation, a running comparison chart, and client-side
+request history. The frontend templates/JS still only ever call these
+same four real endpoints; there is no separate simulated code path.
 """
 import os
 import signal
@@ -18,7 +20,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
 
@@ -102,12 +104,18 @@ def index():
         "status": "ok",
         "message": "PDC benchmark Flask backend is running.",
         "endpoints": {
+            "GET /demo": "visual demo frontend",
             "POST /api/sequential": "run the sequential benchmark",
             "POST /api/openmp": "run the openmp_only benchmark",
             "POST /api/mpi": "run the mpi_only benchmark",
             "POST /api/hybrid": "run the hybrid MPI+OpenMP benchmark",
         },
     })
+
+
+@app.route("/demo", methods=["GET"])
+def demo():
+    return render_template("demo.html")
 
 
 @app.route("/api/sequential", methods=["POST"])

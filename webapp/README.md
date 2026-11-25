@@ -8,8 +8,17 @@ not simulate, re-implement, or modify the benchmark in any way.
 
 All four variants are implemented: **sequential** (increment 1),
 **openmp_only** (increment 2), **mpi_only** (increment 3), and
-**hybrid** (increment 4). Animation, a visual dashboard, and result
-history are not implemented yet.
+**hybrid** (increment 4). **Increment 5** adds a visual frontend at
+`GET /demo`: per-variant tabs, a CSS-animated model of each execution
+strategy (single-worker sweep for sequential, parallel lanes for
+OpenMP, scatter/compute/gather with rank boxes for MPI, nested
+rank+thread lanes for hybrid), a canvas comparison chart, and a
+client-side (in-memory, this-session-only) request history table. The
+animation is deliberately decoupled from real timing -- it loops at a
+fixed pace and freezes to reveal the real numbers the instant the
+fetch to the real endpoint resolves, since the binaries print no
+mid-run progress signal. There is still only one code path: the
+frontend calls the same four `/api/*` endpoints documented below.
 
 ## Start it
 
@@ -28,10 +37,20 @@ to Windows, so from a normal Windows browser or `curl`/Postman, use:
 http://localhost:5000/
 ```
 
+For the visual demo (tabs, animations, chart, history), open:
+
+```
+http://localhost:5000/demo
+```
+
 ## Endpoints
 
 ### `GET /`
 Health check. Returns a small JSON status object.
+
+### `GET /demo`
+Renders the visual frontend (`templates/demo.html`, `static/style.css`,
+`static/demo.js`). Pure server-side template render, no request body.
 
 ### `POST /api/sequential`
 Runs `src/sequential` once with the given parameters.
@@ -218,10 +237,14 @@ process group (`start_new_session=True`), so a timeout kills the
 ## Known limitations
 
 - All four variants (sequential, openmp_only, mpi_only, hybrid) are
-  implemented.
+  implemented, with a visual frontend at `/demo`.
 - OpenMP thread count and MPI process count are each restricted to
-  {1, 2, 4, 8}; hybrid is restricted to the 4 combos listed above.
+  {1, 2, 4, 8}; hybrid is restricted to the 4 combos listed above (the
+  `/demo` frontend's dropdowns mirror these same whitelists).
 - Only one execution runs at a time, across all endpoints (a second
-  concurrent request gets an immediate 409, not a queue).
-- No request history, no charts, no animation -- this is a pure
-  execute-and-return backend for now.
+  concurrent request gets an immediate 409, not a queue); the `/demo`
+  page disables its Run button while a request is in flight but does
+  not queue retries.
+- Request history and the comparison chart on `/demo` are client-side
+  and in-memory only -- they reset on page reload and are not persisted
+  server-side or written to disk.

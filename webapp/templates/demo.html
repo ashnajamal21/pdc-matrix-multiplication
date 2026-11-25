@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDC Matrix Multiplication — Live Demo</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<main>
+  <h1>PDC Matrix Multiplication — Live Demo</h1>
+  <p class="subtitle">Every run below executes the real compiled binary (<code>sequential</code> / <code>openmp_only</code> / <code>mpi_only</code> / <code>hybrid</code>) via the Flask backend. Nothing is simulated — the animation is a visual model of the execution strategy, decoupled from real timing, and the numbers shown afterward are exactly what the binary printed.</p>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" type="button" data-variant="sequential">Sequential</button>
+    <button class="tab" type="button" data-variant="openmp">OpenMP</button>
+    <button class="tab" type="button" data-variant="mpi">MPI</button>
+    <button class="tab" type="button" data-variant="hybrid">Hybrid</button>
+  </nav>
+
+  <section class="panel">
+    <form id="run-form">
+      <div class="field-row">
+        <label>N <input type="number" id="field-N" min="1" max="20000" value="512" required></label>
+        <label>seed <input type="number" id="field-seed" value="42"></label>
+      </div>
+
+      <div class="field-row variant-only" data-for="sequential openmp">
+        <label>algo
+          <select id="field-algo">
+            <option value="naive">naive</option>
+            <option value="blocked" selected>blocked</option>
+          </select>
+        </label>
+        <label>block_size
+          <select id="field-block_size">
+            <option>16</option><option selected>32</option><option>64</option><option>128</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-row variant-only" data-for="openmp">
+        <label>threads
+          <select id="field-threads">
+            <option value="1">1</option><option value="2">2</option>
+            <option value="4" selected>4</option><option value="8">8</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-row variant-only" data-for="mpi">
+        <label>processes
+          <select id="field-processes">
+            <option value="1">1</option><option value="2">2</option>
+            <option value="4" selected>4</option><option value="8">8</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-row variant-only" data-for="hybrid">
+        <label>processes &times; threads
+          <select id="field-combo">
+            <option value="1,1">P=1, T=1</option>
+            <option value="2,1">P=2, T=1</option>
+            <option value="2,2" selected>P=2, T=2</option>
+            <option value="2,4">P=2, T=4</option>
+          </select>
+        </label>
+        <label>block_size
+          <select id="field-block_size_hybrid">
+            <option>16</option><option selected>32</option><option>64</option><option>128</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-row">
+        <button type="submit" id="run-btn">Run</button>
+        <span id="status-msg" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2 id="animation-title">Execution model — sequential</h2>
+    <div id="animation-stage"></div>
+  </section>
+
+  <section class="panel" id="result-panel" hidden>
+    <h2>Result</h2>
+    <div id="result-body"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Comparison chart <span class="hint">(time_total per run, in order)</span></h2>
+    <canvas id="chart" width="760" height="260"></canvas>
+    <div id="legend"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Request history <span class="hint">(this session only)</span></h2>
+    <div class="table-wrap">
+      <table id="history-table">
+        <thead><tr><th>#</th><th>Time</th><th>Variant</th><th>Params</th><th>time_total (s)</th><th>Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="{{ url_for('static', filename='demo.js') }}"></script>
+</body>
+</html>
