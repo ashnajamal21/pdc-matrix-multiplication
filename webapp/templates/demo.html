@@ -4,116 +4,129 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PDC Matrix Multiplication — Live Demo</title>
+<link rel="preload" href="{{ url_for('static', filename='fonts/big-shoulders-display-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
-<main>
-  <h1>PDC Matrix Multiplication — Live Demo</h1>
-  <p class="subtitle">Every run below executes the real compiled binary (<code>sequential</code> / <code>openmp_only</code> / <code>mpi_only</code> / <code>hybrid</code>) via the Flask backend. Nothing is simulated — the animation is a visual model of the execution strategy, decoupled from real timing, and the numbers shown afterward are exactly what the binary printed.</p>
+<body data-variant="sequential">
+<div class="edge-rail" id="edge-rail" aria-hidden="true"></div>
 
-  <nav class="tabs" id="tabs">
-    <button class="tab active" type="button" data-variant="sequential">Sequential</button>
-    <button class="tab" type="button" data-variant="openmp">OpenMP</button>
-    <button class="tab" type="button" data-variant="mpi">MPI</button>
-    <button class="tab" type="button" data-variant="hybrid">Hybrid</button>
+<header class="bar">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect x="3" y="2" width="26" height="28" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="9" y="6" width="14" height="20" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 8h4M3 14h4M3 20h4M3 26h4M25 8h4M25 14h4M25 20h4M25 26h4" stroke="currentColor" stroke-width="1.6"/></svg>
+    <span class="brand-name">PDC <b>Matrix Multiplication</b></span>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Variant">
+    <button class="tab active" type="button" data-variant="sequential"><span class="tab-name">Sequential</span><span class="tab-sub">1 worker</span></button>
+    <button class="tab" type="button" data-variant="openmp"><span class="tab-name">OpenMP</span><span class="tab-sub">threads, shared memory</span></button>
+    <button class="tab" type="button" data-variant="mpi"><span class="tab-name">MPI</span><span class="tab-sub">processes, messages</span></button>
+    <button class="tab" type="button" data-variant="hybrid"><span class="tab-name">Hybrid</span><span class="tab-sub">ranks &times; threads</span></button>
   </nav>
+  <p class="hw">i5-1155G7 &middot; 4 cores / 8 threads &middot; WSL2</p>
+</header>
 
-  <section class="panel">
-    <form id="run-form">
-      <div class="field-row">
-        <label>N
-          <select id="field-N">
-            <option value="256">256</option>
-            <option value="512" selected>512</option>
-            <option value="1024">1024</option>
-            <option value="2048">2048</option>
-            <option value="4096">4096</option>
-          </select>
-        </label>
-        <label>seed <input type="number" id="field-seed" value="42"></label>
-      </div>
+<main>
+  <section class="hero">
+    <div class="hero-copy">
+      <h1 id="headline">One worker. Every row.</h1>
+      <p id="headline-sub">The baseline: a single thread multiplies the whole matrix, row after row.</p>
+    </div>
 
-      <div class="field-row variant-only" data-for="sequential openmp">
-        <label>algo
-          <select id="field-algo">
-            <option value="naive">naive</option>
-            <option value="blocked" selected>blocked</option>
-          </select>
-        </label>
-        <label>block_size
-          <select id="field-block_size">
-            <option>16</option><option selected>32</option><option>64</option><option>128</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="field-row variant-only" data-for="openmp">
-        <label>threads
-          <select id="field-threads">
-            <option value="1">1</option><option value="2">2</option>
-            <option value="4" selected>4</option><option value="8">8</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="field-row variant-only" data-for="mpi">
-        <label>processes
-          <select id="field-processes">
-            <option value="1">1</option><option value="2">2</option>
-            <option value="4" selected>4</option><option value="8">8</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="field-row variant-only" data-for="hybrid">
-        <label>processes &times; threads
-          <select id="field-combo">
-            <option value="1,1">P=1, T=1</option>
-            <option value="2,1">P=2, T=1</option>
-            <option value="2,2" selected>P=2, T=2</option>
-            <option value="2,4">P=2, T=4</option>
-          </select>
-        </label>
-        <label>block_size
-          <select id="field-block_size_hybrid">
-            <option>16</option><option selected>32</option><option>64</option><option>128</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="field-row">
-        <button type="submit" id="run-btn">Run</button>
+    <form id="run-form" class="slate lit">
+      <label>N
+        <select id="field-N">
+          <option value="256">256</option>
+          <option value="512" selected>512</option>
+          <option value="1024">1024</option>
+          <option value="2048">2048</option>
+          <option value="4096">4096</option>
+        </select>
+      </label>
+      <label>seed <input type="number" id="field-seed" value="42"></label>
+      <label class="variant-only" data-for="sequential openmp">algo
+        <select id="field-algo">
+          <option value="naive">naive</option>
+          <option value="blocked" selected>blocked</option>
+        </select>
+      </label>
+      <label class="variant-only" data-for="sequential openmp">block_size
+        <select id="field-block_size">
+          <option>16</option><option selected>32</option><option>64</option><option>128</option>
+        </select>
+      </label>
+      <label class="variant-only" data-for="openmp">threads
+        <select id="field-threads">
+          <option value="1">1</option><option value="2">2</option>
+          <option value="4" selected>4</option><option value="8">8</option>
+        </select>
+      </label>
+      <label class="variant-only" data-for="mpi">processes
+        <select id="field-processes">
+          <option value="1">1</option><option value="2">2</option>
+          <option value="4" selected>4</option><option value="8">8</option>
+        </select>
+      </label>
+      <label class="variant-only" data-for="hybrid">processes &times; threads
+        <select id="field-combo">
+          <option value="1,1">P=1, T=1</option>
+          <option value="2,1">P=2, T=1</option>
+          <option value="2,2" selected>P=2, T=2</option>
+          <option value="2,4">P=2, T=4</option>
+        </select>
+      </label>
+      <label class="variant-only" data-for="hybrid">block_size
+        <select id="field-block_size_hybrid">
+          <option>16</option><option selected>32</option><option>64</option><option>128</option>
+        </select>
+      </label>
+      <div class="slate-go">
+        <button type="submit" id="run-btn"><span>Run</span></button>
         <span id="status-msg" role="status"></span>
       </div>
     </form>
   </section>
 
-  <section class="panel">
-    <h2 id="animation-title">Execution model — sequential</h2>
+  <section class="reel lit" id="stage-panel">
+    <h2 id="animation-title">Execution model — Sequential</h2>
     <div id="animation-stage"></div>
   </section>
 
-  <section class="panel" id="result-panel" hidden>
-    <h2>Result</h2>
+  <section class="dev lit" id="result-panel" hidden>
     <div id="result-body"></div>
   </section>
 
-  <section class="panel">
-    <h2>Comparison chart <span class="hint">(time_total per run, in order)</span></h2>
-    <canvas id="chart" width="760" height="260"></canvas>
-    <div id="legend"></div>
-  </section>
-
-  <section class="panel">
-    <h2>Request history <span class="hint">(this session only)</span></h2>
-    <div class="table-wrap">
-      <table id="history-table">
-        <thead><tr><th>#</th><th>Time</th><th>Variant</th><th>Params</th><th>time_total (s)</th><th>Status</th></tr></thead>
-        <tbody></tbody>
+  <section class="differ">
+    <h2>How the four variants differ</h2>
+    <div class="strip">
+      <table class="differ-table" id="differ-strip">
+        <thead><tr><td></td><th scope="col" data-variant="sequential">Sequential</th><th scope="col" data-variant="openmp">OpenMP</th><th scope="col" data-variant="mpi">MPI</th><th scope="col" data-variant="hybrid">Hybrid</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Workers</th><td data-variant="sequential">1 thread</td><td data-variant="openmp">T threads (1, 2, 4, 8)</td><td data-variant="mpi">P processes (1, 2, 4, 8)</td><td data-variant="hybrid">P ranks &times; T threads</td></tr>
+          <tr><th scope="row">Memory</th><td data-variant="sequential">One address space</td><td data-variant="openmp">Shared by all threads</td><td data-variant="mpi">Separate per rank</td><td data-variant="hybrid">Shared inside a rank, separate between ranks</td></tr>
+          <tr><th scope="row">Data movement</th><td data-variant="sequential">None</td><td data-variant="openmp">None, rows are split in place</td><td data-variant="mpi">Scatter rows of A, broadcast B, gather C</td><td data-variant="hybrid">As MPI, between ranks only</td></tr>
+          <tr><th scope="row">Kernel</th><td data-variant="sequential">naive or blocked</td><td data-variant="openmp">naive or blocked</td><td data-variant="mpi">naive only</td><td data-variant="hybrid">blocked only</td></tr>
+        </tbody>
       </table>
     </div>
   </section>
+
+  <section class="log">
+    <h2>Speedup and run log <span class="hint">this session only</span></h2>
+    <div class="log-grid">
+      <div class="chart-wrap lit">
+        <canvas id="chart" width="760" height="280" aria-label="time_total per run"></canvas>
+        <div id="legend"></div>
+      </div>
+      <div class="table-wrap">
+        <table id="history-table">
+          <thead><tr><th>#</th><th>Time</th><th>Variant</th><th>Params</th><th>time_total (s)</th><th>vs sequential</th><th>Status</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint">Every Run executes the real compiled binary through the Flask backend. The animations are a labelled model of the execution strategy; the numbers are exactly what the binary printed.</p>
+  </section>
 </main>
+<script src="{{ url_for('static', filename='openmp_explorer.js') }}"></script>
 <script src="{{ url_for('static', filename='demo.js') }}"></script>
 </body>
 </html>
