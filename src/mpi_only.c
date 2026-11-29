@@ -1,8 +1,15 @@
 /* MPI-only baseline: row-wise distribution of A via MPI_Scatterv, full B
  * via MPI_Bcast, single-threaded local compute, MPI_Gatherv of C. No
- * OpenMP here -- this is the pure distributed-memory baseline. */
+ * OpenMP here -- this is the pure distributed-memory baseline.
+ *
+ * The local compute uses the same two kernels as every other variant, so
+ * comparisons isolate the parallelisation strategy rather than the loop:
+ *   naive   -- the i-k-j triple loop (identical to sequential/openmp naive)
+ *   blocked -- multiply_blocked() from common.c, on this rank's rows only
+ *              (the exact kernel sequential, openmp_only and hybrid call). */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <mpi.h>
 #include "common.h"
 
@@ -29,7 +36,11 @@ int main(int argc, char **argv) {
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
     if (argc < 2) {
-        if (rank == 0) fprintf(stderr, "usage: %s <N> [seed] [dump_file]\n", argv[0]);
+        if (rank == 0) {
+            fprintf(stderr,
+                    "usage: %s <N> [seed] [dump_file] [algo=naive|blocked] [block_size]\n",
+                    argv[0]);
+        }
         MPI_Finalize();
         return 1;
     }
@@ -60,6 +71,42 @@ int main(int argc, char **argv) {
         }
         seed = (unsigned)seed_val;
     }
+
+    /* Same argument positions and defaults as sequential.c. */
+    const char *algo = "naive";
+    if (argc >= 5 && argv[4][0] != '\0') {
+        algo = argv[4];
+        if (strcmp(algo, "naive") != 0 && strcmp(algo, "blocked") != 0) {
+            if (rank == 0) {
+                fprintf(stderr, "mpi_only: invalid algo '%s' (must be 'naive' or 'blocked')\n",
+                        algo);
+            }
+            MPI_Finalize();
+            return 1;
+        }
+    }
+
+    int block_size = 32;
+    if (argc >= 6 && argv[5][0] != '\0') {
+        int bs;
+        if (!parse_int(argv[5], &bs)) {
+            if (rank == 0) {
+                fprintf(stderr, "mpi_only: invalid block_size '%s' (must be an integer)\n",
+                        argv[5]);
+            }
+            MPI_Finalize();
+            return 1;
+        }
+        if (bs <= 0) {
+            if (rank == 0) {
+                fprintf(stderr, "mpi_only: block_size must be positive, got %d\n", bs);
+            }
+            MPI_Finalize();
+            return 1;
+        }
+        block_size = bs;
+    }
+    int is_blocked = (strcmp(algo, "blocked") == 0);
 
     /* Coordinated aggregate memory preflight, sized from what each rank
      * actually allocates rather than a flat single-process estimate times
@@ -166,14 +213,20 @@ int main(int argc, char **argv) {
 
     double t_after_scatter = MPI_Wtime();
 
-    for (int i = 0; i < my_rows; i++) {
-        for (int j = 0; j < N; j++) {
-            C_local[(size_t)i * N + j] = 0.0;
+    if (is_blocked) {
+        if (my_rows > 0) {
+            multiply_blocked(A_local, B, C_local, my_rows, N, block_size);
         }
-        for (int k = 0; k < N; k++) {
-            double a = A_local[(size_t)i * N + k];
+    } else {
+        for (int i = 0; i < my_rows; i++) {
             for (int j = 0; j < N; j++) {
-                C_local[(size_t)i * N + j] += a * B[(size_t)k * N + j];
+                C_local[(size_t)i * N + j] = 0.0;
+            }
+            for (int k = 0; k < N; k++) {
+                double a = A_local[(size_t)i * N + k];
+                for (int j = 0; j < N; j++) {
+                    C_local[(size_t)i * N + j] += a * B[(size_t)k * N + j];
+                }
             }
         }
     }
@@ -195,9 +248,9 @@ int main(int argc, char **argv) {
     MPI_Reduce(&local_total, &max_total, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
 
     if (rank == 0) {
-        printf("variant=mpi_only N=%d processes=%d time_total=%.6f time_compute=%.6f "
-               "time_comm=%.6f\n",
-               N, size, max_total, max_compute, max_comm);
+        printf("variant=mpi_only N=%d processes=%d algo=%s block_size=%d time_total=%.6f "
+               "time_compute=%.6f time_comm=%.6f\n",
+               N, size, algo, is_blocked ? block_size : 0, max_total, max_compute, max_comm);
 
         if (argc >= 4 && argv[3][0] != '\0') {
             /* optional: dump C to a file for correctness comparison */

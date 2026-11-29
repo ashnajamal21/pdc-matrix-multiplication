@@ -128,11 +128,10 @@ curl -s -X POST http://localhost:5000/api/openmp \
 ```
 
 ### `POST /api/mpi`
-Runs `mpirun -n <processes> src/mpi_only <N> <seed> ""` once. Note:
-`mpi_only.c` has no algorithm/block-size concept at all (naive-only by
-design) -- `algo` always reports `"naive"` and `block_size` is always
-`null` in the response, since that's the truth, not a limitation of this
-API.
+Runs `mpirun -n <processes> src/mpi_only <N> <seed> "" <algo> [<block_size>]`
+once. `algo` / `block_size` work exactly as for `/api/sequential` (same
+default, `naive`), so an MPI run can use the same kernel as the run it is
+compared with.
 
 **Request body (JSON):**
 
@@ -141,6 +140,8 @@ API.
 | `N` | int | yes | 1-20000 |
 | `seed` | int | no | default 42 |
 | `processes` | int | **yes** | must be one of 1, 2, 4, 8 (matches `run_benchmarks.sh`'s own canonical sweep) |
+| `algo` | string | no | `"naive"` (default) or `"blocked"` |
+| `block_size` | int | no | 1-4096, default 32; only used when `algo` is `"blocked"` |
 
 **Example request:**
 
@@ -160,7 +161,7 @@ curl -s -X POST http://localhost:5000/api/mpi \
   "time_total": 0.044911,
   "time_compute": 0.039752,
   "time_comm": 0.009925,
-  "raw_stdout": "variant=mpi_only N=512 processes=4 time_total=0.044911 time_compute=0.039752 time_comm=0.009925\n",
+  "raw_stdout": "variant=mpi_only N=512 processes=4 algo=naive block_size=0 time_total=0.044911 time_compute=0.039752 time_comm=0.009925\n",
   "raw_stderr": "",
   "exit_code": 0,
   "error": null
@@ -173,9 +174,10 @@ and every rank process it spawned -- via `os.killpg(...)`, rather than
 only killing the `mpirun` process itself and risking orphaned ranks.
 
 ### `POST /api/hybrid`
-Runs `mpirun -n <processes> src/hybrid <N> <seed> <threads> <block_size> ""`
-once. Note: `hybrid.c` has no naive path at all -- it is always blocked
-by design -- so `algo` always reports `"blocked"`.
+Runs `mpirun -n <processes> src/hybrid <N> <seed> <threads> <block_size> "" <algo>`
+once. `algo` defaults to `"blocked"` (the binary's original behaviour);
+`"naive"` runs openmp_only's naive loop inside each rank, so hybrid can be
+compared kernel-for-kernel with every other variant.
 
 **Request body (JSON):**
 
@@ -185,7 +187,8 @@ by design -- so `algo` always reports `"blocked"`.
 | `seed` | int | no | default 42 |
 | `processes` | int | **yes** | part of a combo, see below |
 | `threads` | int | **yes** | part of a combo, see below |
-| `block_size` | int | no | 1-4096, default 32 |
+| `algo` | string | no | `"blocked"` (default) or `"naive"` |
+| `block_size` | int | no | 1-4096, default 32; only used when `algo` is `"blocked"` |
 
 `(processes, threads)` must be one of these four combinations -- the
 exact set `run_benchmarks.sh`'s own canonical sweep uses, not an

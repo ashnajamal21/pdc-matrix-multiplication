@@ -111,13 +111,14 @@ NS.forEach((N) => {
   });
 });
 
-// --- MPI ---
+// --- MPI (both kernels, as mpi_only.c now accepts algo/block_size) ---
 NS.forEach((N) => {
   PS.forEach((P) => {
-    const m = M.build('mpi', { N, processes: P, algo: 'blocked', blockSize: 32 });
-    const label = `mpi N=${N} P=${P}`;
+   ['naive', 'blocked'].forEach((algo) => {
+    const m = M.build('mpi', { N, processes: P, algo, blockSize: 32 });
+    const label = `mpi N=${N} P=${P} ${algo}`;
     structural(m, label);
-    check(`${label} naive kernel only`, m.algo === 'naive' && m.tile === 0);
+    check(`${label} kernel follows algo`, m.algo === algo && (algo === 'blocked' ? m.tile > 0 : m.tile === 0));
     check(`${label} one worker per rank`, m.workers.length === P && m.ranks.every((r) => r.workers.length === 1));
     const { counts, displs } = cRowDistribution(N, P);
     m.ranks.forEach((rk, r) => {
@@ -127,6 +128,7 @@ NS.forEach((N) => {
     const sc = m.phases.find((p) => p.key === 'scatter');
     const ga = m.phases.find((p) => p.key === 'gather');
     check(`${label} one scatter/gather step per rank`, sc.steps === P && ga.steps === P);
+   });
   });
 });
 
@@ -134,10 +136,11 @@ NS.forEach((N) => {
 NS.forEach((N) => {
   BSS.forEach((bs) => {
     HYBRID.forEach(([P, T]) => {
-      const m = M.build('hybrid', { N, processes: P, threads: T, algo: 'naive', blockSize: bs });
-      const label = `hybrid N=${N} P=${P} T=${T} BS=${bs}`;
+     ['naive', 'blocked'].forEach((algo) => {
+      const m = M.build('hybrid', { N, processes: P, threads: T, algo, blockSize: bs });
+      const label = `hybrid N=${N} P=${P} T=${T} BS=${bs} ${algo}`;
       structural(m, label);
-      check(`${label} blocked kernel only`, m.algo === 'blocked' && m.tile > 0);
+      check(`${label} kernel follows algo`, m.algo === algo && (algo === 'blocked' ? m.tile > 0 : m.tile === 0));
       check(`${label} worker count`, m.workers.length === P * T);
       const { counts, displs } = cRowDistribution(N, P);
       m.ranks.forEach((rk, r) => {
@@ -152,8 +155,22 @@ NS.forEach((N) => {
           check(`${label} R${r} T${tid} grid band inside rank`, w.band.start >= rk.band.start && w.band.start + w.band.len <= rk.band.start + rk.band.len);
         });
       });
+     });
     });
   });
+});
+
+// --- defaults: with no algo, each binary's own default kernel ---
+check('default: mpi_only is naive', M.build('mpi', { N: 512, processes: 2 }).algo === 'naive');
+check('default: hybrid is blocked', M.build('hybrid', { N: 512, processes: 2, threads: 2, blockSize: 32 }).algo === 'blocked');
+// same kernel => same compute work: seq, openmp T=1, mpi P=1, hybrid 1x1 all match
+['naive', 'blocked'].forEach((algo) => {
+  const cfg = { N: 1024, algo, blockSize: 64 };
+  const len = (v, extra) => M.build(v, Object.assign({}, cfg, extra)).computeLen;
+  const seq = len('sequential', {});
+  check(`same kernel, one worker, same work (${algo})`,
+    seq === len('openmp', { threads: 1 }) && seq === len('mpi', { processes: 1 }) && seq === len('hybrid', { processes: 1, threads: 1 }),
+    `${seq} ${len('openmp', { threads: 1 })} ${len('mpi', { processes: 1 })} ${len('hybrid', { processes: 1, threads: 1 })}`);
 });
 
 // --- timing ---

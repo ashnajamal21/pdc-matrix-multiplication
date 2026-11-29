@@ -114,7 +114,7 @@
     return finish(m);
   }
 
-  // Shared by MPI (T = 1, naive kernel) and hybrid (T threads, blocked kernel).
+  // Shared by MPI (T = 1) and hybrid (T threads); either kernel.
   function distributed(variant, cfg, P, T, algo) {
     const m = base(variant, Object.assign({}, cfg, { algo }), { threads: T, processes: P });
     m.algo = algo;
@@ -154,12 +154,14 @@
     return finish(m);
   }
 
+  // Both take the same naive|blocked choice as sequential/openmp. The defaults
+  // are each binary's own default when algo is not passed on its command line.
   function mpi(cfg) {
-    return distributed('mpi', cfg, cfg.processes, 1, 'naive');   // mpi_only.c has no blocked kernel
+    return distributed('mpi', cfg, cfg.processes, 1, cfg.algo || 'naive');
   }
 
   function hybrid(cfg) {
-    return distributed('hybrid', cfg, cfg.processes, cfg.threads, 'blocked');   // hybrid.c is always blocked
+    return distributed('hybrid', cfg, cfg.processes, cfg.threads, cfg.algo || 'blocked');
   }
 
   // Bytes each communication phase moves between processes. Root's own band

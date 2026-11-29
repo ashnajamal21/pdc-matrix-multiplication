@@ -418,11 +418,12 @@
         return `<b>Bcast</b>: every rank gets its own full copy of B — ${P} copies in memory, ${mib(bytes.bcast)} MiB sent to the ${P - 1} other rank${P === 2 ? '' : 's'}.`;
       }
       if (cur === 'compute') {
+        const kern = algo === 'naive' ? 'the naive i-k-j loop' : `<code>multiply_blocked</code> (BS=${model.blockSize})`;
         return variant === 'mpi'
-          ? `<b>Compute</b>: ${P} rank${P > 1 ? 's' : ''} multiply their own rows in separate memory. No rank can see another's data.`
+          ? `<b>Compute</b>: ${P} rank${P > 1 ? 's' : ''} multiply their own rows with ${kern}, in separate memory. No rank can see another's data.`
           : P === 1 && T === 1
-            ? `<b>Compute</b>: one rank with a single OpenMP thread runs <code>multiply_blocked</code> on all the rows; the MPI and OpenMP machinery is there, but nothing is split.`
-            : `<b>Compute</b>: inside ${P > 1 ? `each of the ${P} ranks` : 'the one rank'}, ${T > 1 ? `${T} OpenMP threads run` : 'a single OpenMP thread runs'} <code>multiply_blocked</code> on ${T > 1 ? 'their own slice' : 'all'} of the rank's rows.`;
+            ? `<b>Compute</b>: one rank with a single OpenMP thread runs ${kern} on all the rows; the MPI and OpenMP machinery is there, but nothing is split.`
+            : `<b>Compute</b>: inside ${P > 1 ? `each of the ${P} ranks` : 'the one rank'}, ${T > 1 ? `${T} OpenMP threads run` : 'a single OpenMP thread runs'} ${kern} on ${T > 1 ? 'their own slice' : 'all'} of the rank's rows.`;
       }
       if (cur === 'gather') {
         const rk = R[ga];
@@ -450,10 +451,14 @@
       const comm = `// rank ${rk.id}: counts[${rk.id}] = ${rk.counts}, displs[${rk.id}] = ${rk.displs}\nMPI_Scatterv(A, counts, displs, MPI_DOUBLE, A_local, ${rk.counts}, MPI_DOUBLE, 0, comm);\nMPI_Bcast(B, ${N}*${N}, MPI_DOUBLE, 0, comm);   // full copy on every rank\n`;
       const gather = `\nMPI_Gatherv(C_local, ${rk.counts}, MPI_DOUBLE, C, counts, displs, MPI_DOUBLE, 0, comm);`;
       if (variant === 'mpi') {
-        return `${comm}for (i = 0; i < ${rk.real.len}; i++)          // local rows ${lo}..${hi - 1} of C\n  for (k = 0; k < ${N}; k++)\n    for (j = 0; j < ${N}; j++)\n      C_local[i][j] += A_local[i][k] * B[k][j];${gather}`;
+        return algo === 'naive'
+          ? `${comm}for (i = 0; i < ${rk.real.len}; i++)          // local rows ${lo}..${hi - 1} of C\n  for (k = 0; k < ${N}; k++)\n    for (j = 0; j < ${N}; j++)\n      C_local[i][j] += A_local[i][k] * B[k][j];${gather}`
+          : `${comm}multiply_blocked(A_local, B, C_local, ${rk.real.len}, ${N}, ${model.blockSize});   // local rows ${lo}..${hi - 1} of C\n  // tiles: ii -> kk -> jj${gather}`;
       }
       const ts = w.real.start - rk.real.start;
-      return `${comm}#pragma omp parallel                 // tid = ${w.tid} of ${T}\n  thread_start = ${ts}, thread_rows = ${w.real.len};   // global rows ${lo}..${hi - 1}\n  multiply_blocked(A_local+${ts}*${N}, B, C_local+${ts}*${N}, ${w.real.len}, ${N}, ${model.blockSize});${gather}`;
+      return algo === 'naive'
+        ? `${comm}#pragma omp parallel for schedule(static)   // tid = ${w.tid} of ${T}\nfor (i = ${ts}; i < ${ts + w.real.len}; i++)        // global rows ${lo}..${hi - 1}\n  for (k = 0; k < ${N}; k++)\n    for (j = 0; j < ${N}; j++)\n      C_local[i][j] += A_local[i][k] * B[k][j];${gather}`
+        : `${comm}#pragma omp parallel                 // tid = ${w.tid} of ${T}\n  thread_start = ${ts}, thread_rows = ${w.real.len};   // global rows ${lo}..${hi - 1}\n  multiply_blocked(A_local+${ts}*${N}, B, C_local+${ts}*${N}, ${w.real.len}, ${N}, ${model.blockSize});${gather}`;
     }
 
     function renderDetail(cur, s) {
@@ -461,7 +466,7 @@
         const intro = {
           sequential: `One thread owns all <b>${N}</b> rows of C and computes them in order. The OpenMP tab with T=1 runs exactly this work; every other variant splits it. <b>Click the thread or any cell</b> to see its code; hover a cell of C to see which inputs it needs.`,
           openmp: `The team splits the rows of C into <b>${T}</b> contiguous band${T > 1 ? 's' : ''}. Each thread multiplies its own rows of A by all of B &mdash; no two threads ever touch the same cell of C, so no locks are needed. <b>Click a thread or any cell</b> to follow one of them; hover a cell of C to see which inputs it needs.`,
-          mpi: `<b>${P}</b> separate process${P > 1 ? 'es' : ''}, each with its own memory (the cards below). Root scatters a band of A rows to each rank, broadcasts all of B, every rank computes its band with the naive kernel, and root gathers C. <b>Click a rank</b> to see its exact MPI calls.`,
+          mpi: `<b>${P}</b> separate process${P > 1 ? 'es' : ''}, each with its own memory (the cards below). Root scatters a band of A rows to each rank, broadcasts all of B, every rank computes its band with the ${algo === 'naive' ? 'naive' : 'blocked'} kernel (the same one the other variants use), and root gathers C. <b>Click a rank</b> to see its exact MPI calls.`,
           hybrid: `<b>${P}</b> MPI rank${P > 1 ? 's' : ''} &times; <b>${T}</b> OpenMP thread${T > 1 ? 's' : ''}. Rows are split between ranks first (Scatterv), then each rank splits its own rows between its threads, which share that rank's memory. <b>Click a rank or a thread</b> to follow it.`,
         }[variant];
         detailEl.innerHTML = `<p>${intro}</p>`;

@@ -7,9 +7,11 @@
 # CLI argument order differs per binary -- confirmed from src/*.c directly,
 # not assumed:
 #   sequential:  <N> [seed] [dump_file] [algo=naive|blocked] [block_size]
-#   mpi_only:    <N> [seed] [dump_file]                        (naive only)
+#   mpi_only:    <N> [seed] [dump_file] [algo=naive|blocked] [block_size]
 #   openmp_only: <N> [seed] [num_threads] [dump_file] [algo] [block_size]
-#   hybrid:      <N> [seed] [num_threads] [block_size] [dump_file]  (always blocked)
+#   hybrid:      <N> [seed] [num_threads] [block_size] [dump_file] [algo=blocked|naive]
+# Every variant offers both kernels (naive i-k-j loop, shared multiply_blocked),
+# so each section below checks both wherever a variant is exercised.
 cd ~/pdc-project
 set -u
 
@@ -51,7 +53,9 @@ ORACLE="$OUTDIR/oracle_$N.bin"
 ./src/openmp_only $N $SEED 4 "$OUTDIR/omp_naive.bin" naive > /dev/null
 ./src/openmp_only $N $SEED 4 "$OUTDIR/omp_blocked.bin" blocked 32 > /dev/null
 mpirun -n 4 ./src/mpi_only $N $SEED "$OUTDIR/mpi.bin" > /dev/null
+mpirun -n 4 ./src/mpi_only $N $SEED "$OUTDIR/mpi_blocked.bin" blocked 32 > /dev/null
 mpirun -n 2 ./src/hybrid $N $SEED 2 32 "$OUTDIR/hybrid.bin" > /dev/null
+mpirun -n 2 ./src/hybrid $N $SEED 2 32 "$OUTDIR/hybrid_naive.bin" naive > /dev/null
 
 python3 scripts/compare_dumps.py $N "$ORACLE" \
     sequential_naive "$OUTDIR/seq_naive.bin" \
@@ -59,8 +63,10 @@ python3 scripts/compare_dumps.py $N "$ORACLE" \
     openmp_naive "$OUTDIR/omp_naive.bin" \
     openmp_blocked "$OUTDIR/omp_blocked.bin" \
     mpi_only "$OUTDIR/mpi.bin" \
-    hybrid "$OUTDIR/hybrid.bin"
-check "basic small-matrix correctness (N=$N, all variants)" 0 $?
+    mpi_only_blocked "$OUTDIR/mpi_blocked.bin" \
+    hybrid "$OUTDIR/hybrid.bin" \
+    hybrid_naive "$OUTDIR/hybrid_naive.bin"
+check "basic small-matrix correctness (N=$N, all variants, both kernels)" 0 $?
 
 # ============================================================
 echo "=== 2. N=1000/P=3 uneven MPI row distribution ==="
@@ -70,12 +76,16 @@ gen_oracle $N $SEED
 ORACLE="$OUTDIR/oracle_$N.bin"
 
 mpirun -n 3 ./src/mpi_only $N $SEED "$OUTDIR/mpi_uneven.bin" > /dev/null
+mpirun -n 3 ./src/mpi_only $N $SEED "$OUTDIR/mpi_uneven_blocked.bin" blocked 32 > /dev/null
 mpirun -n 3 ./src/hybrid $N $SEED 2 32 "$OUTDIR/hybrid_uneven.bin" > /dev/null
+mpirun -n 3 ./src/hybrid $N $SEED 2 32 "$OUTDIR/hybrid_uneven_naive.bin" naive > /dev/null
 
 python3 scripts/compare_dumps.py $N "$ORACLE" \
     mpi_only_P3 "$OUTDIR/mpi_uneven.bin" \
-    hybrid_P3_T2 "$OUTDIR/hybrid_uneven.bin"
-check "uneven row distribution (N=$N, P=3)" 0 $?
+    mpi_only_P3_blocked "$OUTDIR/mpi_uneven_blocked.bin" \
+    hybrid_P3_T2 "$OUTDIR/hybrid_uneven.bin" \
+    hybrid_P3_T2_naive "$OUTDIR/hybrid_uneven_naive.bin"
+check "uneven row distribution (N=$N, P=3, both kernels)" 0 $?
 
 # ============================================================
 echo "=== 3. N=3/P=8 more ranks than matrix rows ==="
@@ -85,12 +95,16 @@ gen_oracle $N $SEED
 ORACLE="$OUTDIR/oracle_$N.bin"
 
 mpirun -n 8 ./src/mpi_only $N $SEED "$OUTDIR/mpi_morep.bin" > /dev/null
+mpirun -n 8 ./src/mpi_only $N $SEED "$OUTDIR/mpi_morep_blocked.bin" blocked 32 > /dev/null
 mpirun -n 8 ./src/hybrid $N $SEED 1 32 "$OUTDIR/hybrid_morep.bin" > /dev/null
+mpirun -n 8 ./src/hybrid $N $SEED 2 32 "$OUTDIR/hybrid_morep_naive.bin" naive > /dev/null
 
 python3 scripts/compare_dumps.py $N "$ORACLE" \
     mpi_only_P8 "$OUTDIR/mpi_morep.bin" \
-    hybrid_P8_T1 "$OUTDIR/hybrid_morep.bin"
-check "more ranks than rows (N=$N, P=8)" 0 $?
+    mpi_only_P8_blocked "$OUTDIR/mpi_morep_blocked.bin" \
+    hybrid_P8_T1 "$OUTDIR/hybrid_morep.bin" \
+    hybrid_P8_T2_naive "$OUTDIR/hybrid_morep_naive.bin"
+check "more ranks than rows (N=$N, P=8, both kernels)" 0 $?
 
 # ============================================================
 echo "=== 4. N=257 with a ragged block size (BS=64, 257 % 64 != 0) ==="
@@ -101,11 +115,13 @@ ORACLE="$OUTDIR/oracle_$N.bin"
 
 ./src/sequential $N $SEED "$OUTDIR/seq_ragged.bin" blocked $BS > /dev/null
 ./src/openmp_only $N $SEED 4 "$OUTDIR/omp_ragged.bin" blocked $BS > /dev/null
+mpirun -n 3 ./src/mpi_only $N $SEED "$OUTDIR/mpi_ragged.bin" blocked $BS > /dev/null
 mpirun -n 3 ./src/hybrid $N $SEED 2 $BS "$OUTDIR/hybrid_ragged.bin" > /dev/null
 
 python3 scripts/compare_dumps.py $N "$ORACLE" \
     sequential_blocked_ragged "$OUTDIR/seq_ragged.bin" \
     openmp_blocked_ragged "$OUTDIR/omp_ragged.bin" \
+    mpi_only_blocked_ragged "$OUTDIR/mpi_ragged.bin" \
     hybrid_ragged "$OUTDIR/hybrid_ragged.bin"
 check "ragged block size (N=$N, BS=$BS)" 0 $?
 
@@ -141,15 +157,29 @@ ORACLE="$OUTDIR/oracle_$N.bin"
 
 run_hybrid_combo() {
     P=$1; T=$2
-    DUMP="$OUTDIR/hybrid_p${P}_t${T}.bin"
-    mpirun -n $P ./src/hybrid $N $SEED $T $BS "$DUMP" > /dev/null
-    python3 scripts/compare_dumps.py $N "$ORACLE" "hybrid_P${P}_T${T}" "$DUMP"
-    check "hybrid P=$P T=$T correctness" 0 $?
+    for ALGO in blocked naive; do
+        DUMP="$OUTDIR/hybrid_p${P}_t${T}_${ALGO}.bin"
+        mpirun -n $P ./src/hybrid $N $SEED $T $BS "$DUMP" $ALGO > /dev/null
+        python3 scripts/compare_dumps.py $N "$ORACLE" "hybrid_P${P}_T${T}_${ALGO}" "$DUMP"
+        check "hybrid P=$P T=$T $ALGO correctness" 0 $?
+    done
 }
 run_hybrid_combo 2 1
 run_hybrid_combo 2 4
 run_hybrid_combo 4 2
 run_hybrid_combo 8 1
+
+# ============================================================
+echo "=== 6b. MPI-only correctness across process counts (naive + blocked) ==="
+# ============================================================
+for P in 1 2 4 8; do
+    for ALGO in naive blocked; do
+        DUMP="$OUTDIR/mpi_p${P}_${ALGO}.bin"
+        mpirun -n $P ./src/mpi_only $N $SEED "$DUMP" $ALGO $BS > /dev/null
+        python3 scripts/compare_dumps.py $N "$ORACLE" "mpi_only_P${P}_${ALGO}" "$DUMP"
+        check "mpi_only P=$P $ALGO correctness" 0 $?
+    done
+done
 
 # ============================================================
 echo "=== 7. Invalid input rejection (representative set, all four binaries) ==="
@@ -174,6 +204,15 @@ check "openmp_only rejects non-numeric block_size" 1 $?
 
 timeout 15 mpirun -n 4 ./src/mpi_only 0 42
 check "mpi_only rejects N=0 (all ranks exit cleanly)" 1 $?
+
+timeout 15 mpirun -n 4 ./src/mpi_only 64 42 "" bogus
+check "mpi_only rejects invalid algo string (all ranks exit cleanly)" 1 $?
+
+timeout 15 mpirun -n 4 ./src/mpi_only 64 42 "" blocked 0
+check "mpi_only rejects block_size=0 (all ranks exit cleanly)" 1 $?
+
+timeout 15 mpirun -n 4 ./src/hybrid 64 42 2 32 "" bogus
+check "hybrid rejects invalid algo string (all ranks exit cleanly)" 1 $?
 
 timeout 15 mpirun -n 4 ./src/hybrid 64 42 -3 32
 check "hybrid rejects negative num_threads (all ranks exit cleanly)" 1 $?

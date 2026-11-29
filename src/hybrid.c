@@ -1,13 +1,18 @@
 /* Hybrid MPI + OpenMP: same row-wise Scatterv/Bcast/Gatherv skeleton as
- * mpi_only.c, but each rank's local row-block is multiplied with the
- * shared cache-blocked kernel from common.c, split across that rank's
- * OpenMP threads by contiguous row range (same approach openmp_only.c
- * uses for its own blocked path) -- no tiling loops are duplicated here,
+ * mpi_only.c, but each rank's local row-block is split across that rank's
+ * OpenMP threads by contiguous row range and multiplied with one of the
+ * same two kernels every variant uses:
+ *   blocked (default) -- the shared cache-blocked kernel from common.c,
+ *                        per-thread row range (as openmp_only.c's blocked path)
+ *   naive             -- the i-k-j loop under `omp parallel for
+ *                        schedule(static)` (as openmp_only.c's naive path)
+ * -- no tiling loops are duplicated here,
  * and no new row-distribution logic either (compute_row_distribution is
  * the same idea as mpi_only.c's, just local to this file as that one's
  * static helper is not shared via common.h). */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <mpi.h>
 #include <omp.h>
@@ -34,7 +39,8 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         if (rank == 0) {
             fprintf(stderr,
-                    "usage: %s <N> [seed] [num_threads] [block_size] [dump_file]\n",
+                    "usage: %s <N> [seed] [num_threads] [block_size] [dump_file] "
+                    "[algo=blocked|naive]\n",
                     argv[0]);
         }
         MPI_Finalize();
@@ -113,6 +119,22 @@ int main(int argc, char **argv) {
         }
         block_size = bs;
     }
+
+    /* algo is appended after dump_file so every existing command line keeps
+     * meaning exactly what it did (default stays blocked). */
+    const char *algo = "blocked";
+    if (argc >= 7 && argv[6][0] != '\0') {
+        algo = argv[6];
+        if (strcmp(algo, "naive") != 0 && strcmp(algo, "blocked") != 0) {
+            if (rank == 0) {
+                fprintf(stderr, "hybrid: invalid algo '%s' (must be 'naive' or 'blocked')\n",
+                        algo);
+            }
+            MPI_Finalize();
+            return 1;
+        }
+    }
+    int is_blocked = (strcmp(algo, "blocked") == 0);
 
     /* Thread-oversubscription guard (Stage 5 plan item): warn, don't block,
      * if MPI_processes x OMP_threads exceeds the logical core count --
@@ -230,20 +252,39 @@ int main(int argc, char **argv) {
 
     double t_after_scatter = MPI_Wtime();
 
-    /* Split this rank's my_rows rows into one contiguous range per OpenMP
-     * thread (same balancing idea as compute_row_distribution, just
-     * per-thread) and hand each range to the shared blocked kernel. */
-    #pragma omp parallel
-    {
-        int nthreads = omp_get_num_threads();
-        int tid = omp_get_thread_num();
-        int base = my_rows / nthreads;
-        int rem = my_rows % nthreads;
-        int thread_rows = base + (tid < rem ? 1 : 0);
-        int thread_start = tid * base + (tid < rem ? tid : rem);
-        if (thread_rows > 0) {
-            multiply_blocked(A_local + (size_t)thread_start * N, B,
-                              C_local + (size_t)thread_start * N, thread_rows, N, block_size);
+    if (is_blocked) {
+        /* Split this rank's my_rows rows into one contiguous range per OpenMP
+         * thread (same balancing idea as compute_row_distribution, just
+         * per-thread) and hand each range to the shared blocked kernel. */
+        #pragma omp parallel
+        {
+            int nthreads = omp_get_num_threads();
+            int tid = omp_get_thread_num();
+            int base = my_rows / nthreads;
+            int rem = my_rows % nthreads;
+            int thread_rows = base + (tid < rem ? 1 : 0);
+            int thread_start = tid * base + (tid < rem ? tid : rem);
+            if (thread_rows > 0) {
+                multiply_blocked(A_local + (size_t)thread_start * N, B,
+                                  C_local + (size_t)thread_start * N, thread_rows, N,
+                                  block_size);
+            }
+        }
+    } else {
+        /* Naive: openmp_only.c's naive loop, over this rank's rows. With no
+         * chunk size, schedule(static) gives each thread the same contiguous
+         * base/rem row range as the blocked split above. */
+        #pragma omp parallel for schedule(static)
+        for (int i = 0; i < my_rows; i++) {
+            for (int j = 0; j < N; j++) {
+                C_local[(size_t)i * N + j] = 0.0;
+            }
+            for (int k = 0; k < N; k++) {
+                double a = A_local[(size_t)i * N + k];
+                for (int j = 0; j < N; j++) {
+                    C_local[(size_t)i * N + j] += a * B[(size_t)k * N + j];
+                }
+            }
         }
     }
 
@@ -264,9 +305,10 @@ int main(int argc, char **argv) {
     MPI_Reduce(&local_total, &max_total, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
 
     if (rank == 0) {
-        printf("variant=hybrid N=%d processes=%d threads=%d block_size=%d time_total=%.6f "
-               "time_compute=%.6f time_comm=%.6f\n",
-               N, size, actual_threads, block_size, max_total, max_compute, max_comm);
+        printf("variant=hybrid N=%d processes=%d threads=%d algo=%s block_size=%d "
+               "time_total=%.6f time_compute=%.6f time_comm=%.6f\n",
+               N, size, actual_threads, algo, is_blocked ? block_size : 0, max_total,
+               max_compute, max_comm);
 
         if (argc >= 6 && argv[5][0] != '\0') {
             FILE *f = fopen(argv[5], "wb");
