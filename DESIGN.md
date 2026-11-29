@@ -151,7 +151,7 @@ The density is that of a working console: monospace for numbers and controls, co
 A cold, nearly achromatic dark palette with one hot, state-bound accent, a warm sepia for selection, and eight deliberately muted thread tints.
 
 ### Primary
-- **Light Leak** (#ff8a33): live state only. Run and play button gradient, running sweep line, and, only under `.is-running`, the lane-model scanner, scatter/gather arrows and active rank-box outline (sepia otherwise), plus the probe ring, progress-head glow, the "developing" state label, the leak bloom, focus outline, caret, scrub accent. Its deeper stop **Light Leak Deep** (#b8501a) starts the button gradient; the far end is a hand-set #ffb472, and the leak core is #ffe3bd.
+- **Light Leak** (#ff8a33): live state only. Run and play button gradient, running sweep line, and, only while playback runs, the current phase-bar segment fill and the outline of a rank card that is sending or receiving (sepia otherwise), plus the probe ring, progress-head glow, the "developing" state label, the leak bloom, focus outline, caret, scrub accent. Its deeper stop **Light Leak Deep** (#b8501a) starts the button gradient; the far end is a hand-set #ffb472, and the leak core is #ffe3bd.
 
 ### Secondary
 - **Sepia** (#c8b089): selection and "current". Active reel tab border, the current column of the variant strip-table (9% tint and underline), the pressed speed segment (20% mix).
@@ -170,7 +170,7 @@ A cold, nearly achromatic dark palette with one hot, state-bound accent, a warm 
 - **Thread stocks** (stock-amber through stock-olive, OKLCH lightness 0.70-0.80, chroma 0.09-0.11): one per thread, assigned by index; the cell fill is mixed from the stock into Cell by progress.
 
 ### Named Rules
-**The Live-Only Rule.** Light Leak marks what is running or developing, plus the Run control and focus. At rest, no surface glows orange; selection is sepia. The MPI, Hybrid and Sequential lane model follows it: arrows, scanner cells and rank-box outlines are sepia at rest and turn orange only while the stage carries `.is-running`.
+**The Live-Only Rule.** Light Leak marks what is running or developing, plus the Run control and focus. At rest, no surface glows orange; selection is sepia. The explorer follows it for all four variants: phase-bar segments and live rank-card outlines are sepia at rest and turn orange only while the stage carries `.playing`.
 **The Marker, Not Hue Rule.** Chart series differ by marker shape and label; their colours stay pale and neutral so they never collide with thread tints or the accent.
 **The Muted Stock Rule.** Thread colours stay between lightness 0.70 and 0.80 and chroma 0.09 to 0.11; none may out-shout Light Leak.
 
@@ -235,6 +235,9 @@ The four variants side by side on a Strip Black strip: Title-face column heads, 
 
 ### Thread lanes (signature)
 Full-width buttons showing a coloured thread chip, row range, a segmented progress track (6px on, 2px off, masked) and status. Pressed lanes take the thread colour as border and a 10% tint; unselected lanes dim to 50%. While playing, unfinished tracks carry a small orange head glow.
+
+### Phase bar and rank cards (MPI, Hybrid)
+A row of segments (Scatterv, Bcast, Compute, Gatherv) whose widths are the phase lengths: a labelled model at rest, the measured comm/compute split after a Run. Below the transport, one card per rank on Strip Black holds that rank's private memory (A_local and C_local mini-grids, a dashed B-copy box that turns solid once broadcast) above its thread lanes. Threads are coloured by global index (R1 T0 is the fifth stock with four threads per rank), never by per-rank tid. Rows of root's C not yet gathered are drawn at 45% opacity.
 
 ### Matrix grids (signature)
 16x16 grids with 1px gaps; each cell is its thread's stock mixed into Cell by progress; hot cells get an inset #f1ece4 ring; probe cells get an inset Light Leak ring.

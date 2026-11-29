@@ -2,8 +2,9 @@
 // the four existing endpoints (/api/sequential, /api/openmp, /api/mpi,
 // /api/hybrid) and renders the real response. The animations are a labelled
 // model of each variant's execution strategy, decoupled from real timing
-// (the binaries print no mid-run progress). OpenMP uses the interactive
-// explorer in openmp_explorer.js; the others use the simple lane model below.
+// (the binaries print no mid-run progress). All four variants use the
+// interactive explorer: explorer_models.js (pure data, checked in Node by
+// scripts/test_explorer_models.js) drawn by explorer.js.
 
 // Chart series are pale emulsion weights told apart by marker and label, never by hue
 // (hue belongs to threads in the explorer).
@@ -27,12 +28,10 @@ const COPY = {
   mpi: ['Many programs, passing rows.', 'Separate processes: the root scatters rows, every rank computes, the root gathers the result.'],
   hybrid: ['Ranks that run threads.', 'MPI processes split the rows; inside each process, OpenMP threads run the blocked kernel.'],
 };
-const CELLS_PER_LANE = 16;
 const MAX_CHART_RUNS = 40;
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let currentVariant = 'sequential';
-let phaseTimer = null;
 const history = [];
 
 function labelFor(variant) {
@@ -67,118 +66,28 @@ function updateEdgeRail() {
   $('edge-rail').textContent = `PDC · ${currentVariant} · N=${N}${detail} · 16MM`;
 }
 
-function ompConfig() {
-  return {
-    N: parseInt($('field-N').value, 10),
-    threads: parseInt($('field-threads').value, 10) || 1,
-    algo: $('field-algo').value,
-    blockSize: parseInt($('field-block_size').value, 10),
-  };
-}
-
-function makeLane(label) {
-  const lane = document.createElement('div');
-  lane.className = 'lane';
-  lane.innerHTML = `<div class="lane-label">${escapeHtml(label)}</div><div class="cells"></div>`;
-  const cells = lane.querySelector('.cells');
-  for (let i = 0; i < CELLS_PER_LANE; i++) {
-    const cell = document.createElement('div');
-    cell.className = 'cell';
-    cells.appendChild(cell);
+// The explorer's configuration, read from the same form fields the Run uses.
+function explorerConfig(variant) {
+  const N = parseInt($('field-N').value, 10);
+  if (variant === 'sequential' || variant === 'openmp') {
+    return {
+      N,
+      threads: variant === 'openmp' ? (parseInt($('field-threads').value, 10) || 1) : 1,
+      algo: $('field-algo').value,
+      blockSize: parseInt($('field-block_size').value, 10),
+    };
   }
-  const scanner = document.createElement('div');
-  scanner.className = 'scanner';
-  cells.appendChild(scanner);
-  return lane;
-}
-
-function stopPhaseCycle() {
-  if (phaseTimer) {
-    clearTimeout(phaseTimer);
-    phaseTimer = null;
+  if (variant === 'mpi') {
+    return { N, processes: parseInt($('field-processes').value, 10) || 1 };
   }
-}
-
-function startPhaseCycle(stage) {
-  const phases = [['phase-scatter', 450], ['phase-compute', 1800], ['phase-gather', 450]];
-  let idx = 0;
-  const tick = () => {
-    stage.classList.remove('phase-scatter', 'phase-compute', 'phase-gather');
-    stage.classList.add(phases[idx][0]);
-    phaseTimer = setTimeout(() => {
-      idx = (idx + 1) % phases.length;
-      tick();
-    }, phases[idx][1]);
-  };
-  tick();
+  const [p, t] = $('field-combo').value.split(',').map(Number);
+  return { N, processes: p, threads: t, blockSize: parseInt($('field-block_size_hybrid').value, 10) };
 }
 
 function buildAnimation(variant) {
-  stopPhaseCycle();
-  window.OmpExplorer.unmount();
   const stage = $('animation-stage');
-  stage.innerHTML = '';
   stage.className = 'stage';
-
-  if (variant === 'sequential') {
-    stage.classList.add('always-compute');
-    const row = document.createElement('div');
-    row.className = 'rank-row';
-    const box = document.createElement('div');
-    box.className = 'rank-box';
-    box.innerHTML = '<div class="rank-label">Single worker, whole matrix</div>';
-    box.appendChild(makeLane(''));
-    row.appendChild(box);
-    stage.appendChild(row);
-    return;
-  }
-
-  if (variant === 'openmp') {
-    window.OmpExplorer.mount(stage, ompConfig());
-    return;
-  }
-
-  // mpi or hybrid: root -> scatter -> per-rank compute -> gather -> root
-  let processes;
-  let threadsPerRank;
-  if (variant === 'mpi') {
-    processes = parseInt($('field-processes').value, 10) || 1;
-    threadsPerRank = 1;
-  } else {
-    const [p, t] = $('field-combo').value.split(',').map(Number);
-    processes = p;
-    threadsPerRank = t;
-  }
-
-  const rootRow = document.createElement('div');
-  rootRow.className = 'root-row';
-  rootRow.innerHTML = '<div class="root-box">Root &mdash; Scatterv / Bcast / Gatherv</div>';
-  stage.appendChild(rootRow);
-
-  const arrowRow = document.createElement('div');
-  arrowRow.className = 'arrow-row';
-  for (let i = 0; i < processes; i++) {
-    const arrow = document.createElement('span');
-    arrow.className = 'arrow';
-    arrow.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14"/><path d="m6 12 6 6 6-6"/></svg>';
-    arrowRow.appendChild(arrow);
-  }
-  stage.appendChild(arrowRow);
-
-  const rankRow = document.createElement('div');
-  rankRow.className = 'rank-row';
-  for (let i = 0; i < processes; i++) {
-    const box = document.createElement('div');
-    box.className = 'rank-box';
-    box.innerHTML = `<div class="rank-label">Rank ${i}</div>`;
-    for (let j = 0; j < threadsPerRank; j++) {
-      box.appendChild(makeLane(threadsPerRank > 1 ? `T${j}` : ''));
-    }
-    rankRow.appendChild(box);
-  }
-  stage.appendChild(rankRow);
-
-  startPhaseCycle(stage);
+  window.Explorer.mount(stage, window.ExplorerModels.build(variant, explorerConfig(variant)));
 }
 
 function collectParams(variant) {
@@ -504,14 +413,9 @@ function setupTabs() {
 }
 
 function setupLivePreviewFields() {
-  ['field-threads', 'field-processes', 'field-combo'].forEach((id) => {
+  // Every field the explorer reads rebuilds it, for every variant.
+  ['field-N', 'field-algo', 'field-block_size', 'field-threads', 'field-processes', 'field-combo', 'field-block_size_hybrid'].forEach((id) => {
     $(id).addEventListener('change', () => { updateEdgeRail(); buildAnimation(currentVariant); });
-  });
-  ['field-N', 'field-algo', 'field-block_size'].forEach((id) => {
-    $(id).addEventListener('change', () => {
-      updateEdgeRail();
-      if (currentVariant === 'openmp') buildAnimation('openmp');
-    });
   });
   $('field-algo').addEventListener('change', (e) => {
     $('field-block_size').disabled = e.target.value !== 'blocked';
@@ -558,9 +462,10 @@ function setupForm() {
     runLabel.textContent = 'Running';
     runBtn.disabled = true;
     $('result-panel').hidden = true;
-    if (variant !== 'openmp') buildAnimation(variant); // the OpenMP explorer keeps its own state
-    stage.classList.add('is-running'); // after the rebuild, which resets the class list
-    if (variant === 'openmp') window.OmpExplorer.playFromStart();
+    stage.classList.add('is-running');
+    // the model plays while the real binary runs; remember which configuration it shows
+    const runKey = window.Explorer.currentKey();
+    window.Explorer.playFromStart();
 
     try {
       const resp = await fetch(API_PATH[variant], {
@@ -572,16 +477,19 @@ function setupForm() {
       recordHistory(variant, summary, data, N, workers);
       showResult(variant, summary, data, resp.status, N);
       drawChart();
+      // MPI and hybrid report time_comm / time_compute: resize the explorer's
+      // phases to the measured split (ignored if the form changed meanwhile).
+      if (data.status === 'ok' && typeof data.time_compute === 'number' && typeof data.time_comm === 'number') {
+        window.Explorer.applyMeasured(runKey, { time_compute: data.time_compute, time_comm: data.time_comm });
+      }
     } catch (err) {
       statusMsg.textContent = `Network error: ${err.message}`;
       statusMsg.classList.add('error');
       runLabel.textContent = 'Run';
       runBtn.disabled = false;
       stage.classList.remove('is-running');
-      stopPhaseCycle();
       return;
     }
-    stopPhaseCycle();
     stage.classList.remove('is-running');
     runLabel.textContent = 'Run';
     runBtn.disabled = false;
