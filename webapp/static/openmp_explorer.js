@@ -11,6 +11,7 @@
   const SPEEDS = [0.25, 0.5, 1, 2];
   let speed = 1;
   let raf = 0;
+  let controls = null;      // play controls of the currently mounted explorer
 
   const svg = (body, fill) =>
     `<svg viewBox="0 0 24 24" width="18" height="18" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -61,6 +62,7 @@
   function unmount() {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
+    controls = null;
   }
 
   function mount(stage, cfg) {
@@ -286,8 +288,12 @@
 
     function frame(ts) {
       if (!playing) return;
-      pos = Math.min(maxLen, pos + ((ts - last) / 1000) * (maxLen / (BASE_SECONDS / speed)));
+      // rAF's timestamp can be slightly earlier than the performance.now()
+      // taken in play(), so clamp the delta: a negative pos would make s = -1
+      // and render() would crash reading steps[t][-1], killing the loop.
+      const dt = Math.max(0, ts - last);
       last = ts;
+      pos = Math.max(0, Math.min(maxLen, pos + (dt / 1000) * (maxLen / (BASE_SECONDS / speed))));
       const next = Math.floor(pos);
       if (next !== s) { s = next; render(); }
       if (pos >= maxLen) pause();
@@ -295,12 +301,14 @@
     }
 
     function play() {
+      if (raf) cancelAnimationFrame(raf);
       if (s >= maxLen) setStep(0);
       playing = true;
       last = performance.now();
       raf = requestAnimationFrame(frame);
       render();
     }
+    controls = { play, restartAndPlay: () => { pause(); setStep(0); play(); } };
 
     stage.addEventListener('click', (e) => {
       const act = e.target.closest('[data-act]');
@@ -346,5 +354,10 @@
     render();
   }
 
-  window.OmpExplorer = { mount, unmount };
+  // Called by the Run button so the model plays while the real binary runs.
+  function playFromStart() {
+    if (controls) controls.restartAndPlay();
+  }
+
+  window.OmpExplorer = { mount, unmount, playFromStart };
 })();

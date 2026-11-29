@@ -560,6 +560,7 @@ function setupForm() {
     $('result-panel').hidden = true;
     if (variant !== 'openmp') buildAnimation(variant); // the OpenMP explorer keeps its own state
     stage.classList.add('is-running'); // after the rebuild, which resets the class list
+    if (variant === 'openmp') window.OmpExplorer.playFromStart();
 
     try {
       const resp = await fetch(API_PATH[variant], {
