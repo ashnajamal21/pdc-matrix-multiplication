@@ -77,22 +77,22 @@ Orange (Light Leak) only on the live multiply, Run, and focus.
   - Done when: OpenMP shows digits, rows tint by thread, C fills with correct
     values (assert C = A·B in a small self-check).
 
-- [ ] **3. Chapter ②: one cell's dot product**
+- [x] **3. Chapter ②: one cell's dot product** — done 2026-12-01 (bfe857b). Timeline is `segments` + `locate(step)`; math strip `.omp-math`; roving tabindex on C; `cellText`.
   - Math strip (real text), live formula, running sum, result lands in C.
   - Click / Enter on any C cell picks it; Space play, ←/→ step; `role=status`
     announces only on pause/step.
   - Done when: stepping through a cell shows each product and the sum matching C.
 
-- [ ] **4. Chapter bar, Join, and blocked tiles**
+- [x] **4. Chapter bar, Join, and blocked tiles** — done 2026-12-01 (62a1930). `.omp-chapters` nav; ④ Join (MPI/Hybrid: root C fills only at Gatherv); blocked = one (ii,kk,jj) tile per step with partial sums.
   - Clickable chapter bar ①–④; chapter ④ barrier/join.
   - `algo=blocked`: 2×2 tiles outlined, partial sums grow tile by tile.
 
-- [ ] **5. Sequential, MPI, Hybrid on the shared explorer**
+- [x] **5. Sequential, MPI, Hybrid on the shared explorer** — done 2026-12-01 (0fc5c4b). `VARIANT_COPY`, `splitRanks`, rank-memory boxes; lane model deleted. NOTE: modelled on the pre-5aa41ae C code (MPI naive-only, Hybrid blocked-only).
   - Owner maps per variant; MPI root + rank boxes with their own A rows and a
     copy of B; scatter / broadcast / gather in chapters ① and ④; Hybrid ranks
     with thread-tinted rows. Delete the old lane model in `demo.js`.
 
-- [ ] **6. Mobile, reduced motion, quieter orange, lamp perf**
+- [x] **6. Mobile, reduced motion, quieter orange, lamp perf** — done 2026-12-01 (a20e2da). Play/scrub/② rings sepia at rest; 2-row phone transport; phone chart.
   - Swipe layout + sticky transport at 390px; reduced motion = no autoplay,
     instant steps; Play button and pointer lamp off orange; lamp
     pointermove cached/throttled.
@@ -104,4 +104,11 @@ Orange (Light Leak) only on the live multiply, Run, and focus.
     still orange at rest; reduced motion; cramped speedup chart at 390px.
 
 - [ ] **7. Finish**
+  - Blocker first: `origin/main` has a teammate's work (1f4957d, 217a5da, 5aa41ae) not in this branch:
+    its own all-variant explorer, plus MPI/Hybrid kernel choice in src/, app.py and the form.
+    Decide with the user how to merge before finishing; chunk 5's copy/config must follow 5aa41ae.
+  - DESIGN.md is stale: Play/scrub orange only while playing, ② pair ring, chart latest-run ring is ink,
+    16×16 grid → 8×8 digits, lane model gone. PRODUCT.md and webapp/README.md also mention the old explorer.
+  - Known nits: sticky phone transport covers the model label at the top; end-of-② hint and the
+    Sequential "row by row" wording are off for blocked.
   - Polish pass, finish review, update DESIGN.md, re-run `/impeccable audit`.
