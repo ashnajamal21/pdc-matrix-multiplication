@@ -16,10 +16,10 @@
     <span class="brand-name">PDC <b>Matrix Multiplication</b></span>
   </div>
   <nav class="tabs" id="tabs" aria-label="Variant">
-    <button class="tab active" type="button" data-variant="sequential"><span class="tab-name">Sequential</span><span class="tab-sub">1 worker</span></button>
-    <button class="tab" type="button" data-variant="openmp"><span class="tab-name">OpenMP</span><span class="tab-sub">threads, shared memory</span></button>
-    <button class="tab" type="button" data-variant="mpi"><span class="tab-name">MPI</span><span class="tab-sub">processes, messages</span></button>
-    <button class="tab" type="button" data-variant="hybrid"><span class="tab-name">Hybrid</span><span class="tab-sub">ranks &times; threads</span></button>
+    <button class="tab active" type="button" data-variant="sequential" aria-pressed="true"><span class="tab-name">Sequential</span><span class="tab-sub">1 worker</span></button>
+    <button class="tab" type="button" data-variant="openmp" aria-pressed="false"><span class="tab-name">OpenMP</span><span class="tab-sub">threads, shared memory</span></button>
+    <button class="tab" type="button" data-variant="mpi" aria-pressed="false"><span class="tab-name">MPI</span><span class="tab-sub">processes, messages</span></button>
+    <button class="tab" type="button" data-variant="hybrid" aria-pressed="false"><span class="tab-name">Hybrid</span><span class="tab-sub">ranks &times; threads</span></button>
   </nav>
   <p class="hw">i5-1155G7 &middot; 4 cores / 8 threads &middot; WSL2</p>
 </header>
@@ -85,13 +85,14 @@
     </form>
   </section>
 
+  <!-- right under the slate so the measured result lands next to Run, whatever the stage height -->
+  <section class="dev lit" id="result-panel" hidden>
+    <div id="result-body"></div>
+  </section>
+
   <section class="reel lit" id="stage-panel">
     <h2 id="animation-title">Execution model — Sequential</h2>
     <div id="animation-stage"></div>
-  </section>
-
-  <section class="dev lit" id="result-panel" hidden>
-    <div id="result-body"></div>
   </section>
 
   <section class="differ">
@@ -113,7 +114,8 @@
     <h2>Speedup and run log <span class="hint">this session only</span></h2>
     <div class="log-grid">
       <div class="chart-wrap lit">
-        <canvas id="chart" width="760" height="280" aria-label="time_total per run"></canvas>
+        <p id="chart-empty" class="chart-empty"></p>
+        <canvas id="chart" width="760" height="280" role="img" aria-label="Speedup against number of workers" hidden></canvas>
         <div id="legend"></div>
       </div>
       <div class="table-wrap">
@@ -126,7 +128,7 @@
     <p class="hint">Every Run executes the real compiled binary through the Flask backend. The animations are a labelled model of the execution strategy; the numbers are exactly what the binary printed.</p>
   </section>
 </main>
-<script src="{{ url_for('static', filename='openmp_explorer.js') }}"></script>
+<script src="{{ url_for('static', filename='matrix_explorer.js') }}"></script>
 <script src="{{ url_for('static', filename='demo.js') }}"></script>
 </body>
 </html>

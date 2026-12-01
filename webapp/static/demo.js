@@ -3,16 +3,26 @@
 // /api/hybrid) and renders the real response. The animations are a labelled
 // model of each variant's execution strategy, decoupled from real timing
 // (the binaries print no mid-run progress). OpenMP uses the interactive
-// explorer in openmp_explorer.js; the others use the simple lane model below.
+// explorer in matrix_explorer.js; the others use the simple lane model below.
 
 // Chart series are pale emulsion weights told apart by marker and label, never by hue
-// (hue belongs to threads in the explorer).
-const VARIANT_COLOR = {
-  sequential: '#a6abb0',
-  openmp: '#c8b089',
-  mpi: '#6e8798',
-  hybrid: '#d8d2c4',
+// (hue belongs to threads in the explorer). Values live as tokens in style.css :root.
+const VARIANT_TOKEN = {
+  sequential: '--seq',
+  openmp: '--openmp',
+  mpi: '--mpi',
+  hybrid: '--hybrid',
 };
+let chartPalette = null; // canvas can't read var(), so the tokens are resolved once on first draw
+function chartColors() {
+  if (!chartPalette) {
+    const css = getComputedStyle(document.documentElement);
+    const tok = (name) => css.getPropertyValue(name).trim();
+    chartPalette = { text: tok('--muted'), axis: tok('--line-hi'), grid: tok('--grid'), ideal: tok('--faint'), live: tok('--leak') };
+    Object.entries(VARIANT_TOKEN).forEach(([variant, name]) => { chartPalette[variant] = tok(name); });
+  }
+  return chartPalette;
+}
 const DODGE = { sequential: 0, openmp: -6, mpi: 0, hybrid: 6 };
 const VARIANT_MARKER = { sequential: 'circle', openmp: 'square', mpi: 'triangle', hybrid: 'diamond' };
 const API_PATH = {
@@ -68,11 +78,15 @@ function updateEdgeRail() {
 }
 
 function ompConfig() {
+  const threads = parseInt($('field-threads').value, 10) || 1;
+  const seed = parseInt($('field-seed').value, 10); // NaN for '' or '-': the explorer then uses 42, like collectParams
   return {
     N: parseInt($('field-N').value, 10),
-    threads: parseInt($('field-threads').value, 10) || 1,
+    seed,
     algo: $('field-algo').value,
     blockSize: parseInt($('field-block_size').value, 10),
+    owners: window.MatrixExplorer.splitRows(threads),
+    labels: Array.from({ length: threads }, (_, t) => `T${t}`),
   };
 }
 
@@ -115,7 +129,7 @@ function startPhaseCycle(stage) {
 
 function buildAnimation(variant) {
   stopPhaseCycle();
-  window.OmpExplorer.unmount();
+  window.MatrixExplorer.unmount();
   const stage = $('animation-stage');
   stage.innerHTML = '';
   stage.className = 'stage';
@@ -134,7 +148,7 @@ function buildAnimation(variant) {
   }
 
   if (variant === 'openmp') {
-    window.OmpExplorer.mount(stage, ompConfig());
+    window.MatrixExplorer.mount(stage, ompConfig());
     return;
   }
 
@@ -330,6 +344,11 @@ function recordHistory(variant, summary, data, N, workers) {
 
 function renderHistory() {
   const tbody = document.querySelector('#history-table tbody');
+  if (!history.length) {
+    const cols = document.querySelectorAll('#history-table thead th').length;
+    tbody.innerHTML = `<tr class="log-empty"><td colspan="${cols}"><span>No runs yet. Press Run to execute the real binary.</span></td></tr>`;
+    return;
+  }
   tbody.innerHTML = history.slice().reverse().map((row) => {
     const x = speedupFor(row);
     return `
@@ -346,8 +365,8 @@ function renderHistory() {
 }
 
 function renderLegend() {
-  $('legend').innerHTML = Object.entries(VARIANT_COLOR).map(([variant, color]) => (
-    `<span><i class="m-${VARIANT_MARKER[variant]}" style="--c:${color}"></i>${labelFor(variant)}</span>`
+  $('legend').innerHTML = Object.entries(VARIANT_TOKEN).map(([variant, token]) => (
+    `<span><i class="m-${VARIANT_MARKER[variant]}" style="--c:var(${token})"></i>${labelFor(variant)}</span>`
   )).join('');
 }
 
@@ -378,11 +397,24 @@ function drawMarker(ctx, shape, x, y, r) {
 
 function drawChart() {
   const canvas = $('chart');
-  const dpr = window.devicePixelRatio || 1;
-  const cssW = canvas.clientWidth || 760;
+  const empty = $('chart-empty');
   const data = speedupSeries();
   const hasData = data && data.base;
-  const cssH = hasData ? Math.round(Math.min(340, cssW * 0.34)) : 88;
+  renderLegend();
+  // Empty state is HTML text so it wraps on phones and reaches screen readers.
+  canvas.hidden = !hasData;
+  empty.hidden = !!hasData;
+  if (!hasData) {
+    empty.textContent = !data
+      ? 'Run Sequential, then a parallel variant at the same N, to plot speedup against workers.'
+      : `Run Sequential at N=${data.N} to plot speedup against it.`;
+    return;
+  }
+  canvas.setAttribute('aria-label', `Speedup against number of workers at N=${data.N}, relative to sequential. Exact values are in the run log table.`);
+
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 760;
+  const cssH = Math.round(Math.min(340, cssW * 0.34));
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
   const ctx = canvas.getContext('2d');
@@ -390,18 +422,8 @@ function drawChart() {
   const w = cssW;
   const h = cssH;
   ctx.clearRect(0, 0, w, h);
-  renderLegend();
-
   ctx.font = '12px "Chivo Mono", monospace';
-  if (!hasData) {
-    ctx.fillStyle = '#8d9296';
-    ctx.textAlign = 'left';
-    const msg = !data
-      ? 'Run Sequential, then a parallel variant at the same N, to plot speedup against workers.'
-      : `Run Sequential at N=${data.N} to plot speedup against it.`;
-    ctx.fillText(msg, 16, h / 2 + 4);
-    return;
-  }
+  const col = chartColors();
 
   const pad = { left: 52, right: 96, top: 30, bottom: 34 };
   const plotW = w - pad.left - pad.right;
@@ -412,29 +434,29 @@ function drawChart() {
   const ymax = Math.max(2, Math.ceil(Math.max(...all) * 1.15));
   const py = (v) => pad.top + plotH - (v / ymax) * plotH;
 
-  ctx.fillStyle = '#8d9296';
+  ctx.fillStyle = col.text;
   ctx.textAlign = 'left';
   ctx.fillText(`Speedup vs workers at N=${data.N} (\u00d7 sequential, ${data.base.time_total.toFixed(4)} s)`, pad.left, 14);
 
   ctx.textAlign = 'right';
   for (let v = 0; v <= ymax; v += ymax > 8 ? 2 : 1) {
-    ctx.strokeStyle = v === 0 ? '#444a50' : '#23272b';
+    ctx.strokeStyle = v === 0 ? col.axis : col.grid;
     ctx.beginPath(); ctx.moveTo(pad.left, py(v)); ctx.lineTo(w - pad.right, py(v)); ctx.stroke();
-    ctx.fillStyle = '#8d9296';
+    ctx.fillStyle = col.text;
     ctx.fillText(`\u00d7${v}`, pad.left - 8, py(v) + 4);
   }
   ctx.textAlign = 'center';
   xs.forEach((wk) => {
-    ctx.strokeStyle = '#23272b';
+    ctx.strokeStyle = col.grid;
     ctx.beginPath(); ctx.moveTo(px(wk), pad.top); ctx.lineTo(px(wk), pad.top + plotH); ctx.stroke();
-    ctx.fillStyle = '#8d9296';
+    ctx.fillStyle = col.text;
     ctx.fillText(String(wk), px(wk), h - 16);
   });
   ctx.fillText('workers (threads, processes, or P\u00d7T)', pad.left + plotW / 2, h - 2);
 
   // ideal linear speedup
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = '#5d6266';
+  ctx.strokeStyle = col.ideal;
   ctx.beginPath();
   let started = false;
   for (let i = 0; i <= 60; i++) {
@@ -445,13 +467,13 @@ function drawChart() {
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#5d6266';
+  ctx.fillStyle = col.ideal;
   ctx.fillText('ideal', w - pad.right + 10, py(Math.min(8, ymax)) + 4);
 
   Object.entries(data.series).forEach(([variant, pts]) => {
     const keys = Object.keys(pts).map(Number).sort((a, b) => a - b);
-    ctx.strokeStyle = VARIANT_COLOR[variant];
-    ctx.fillStyle = VARIANT_COLOR[variant];
+    ctx.strokeStyle = col[variant];
+    ctx.fillStyle = col[variant];
     ctx.lineWidth = 1.75;
     ctx.beginPath();
     const dx = DODGE[variant]; // nudge series sideways so equal speedups stay distinguishable
@@ -460,7 +482,7 @@ function drawChart() {
     keys.forEach((wk) => drawMarker(ctx, VARIANT_MARKER[variant], px(wk) + dx, py(pts[wk]), 4.5));
     const lastK = keys[keys.length - 1];
     ctx.textAlign = 'left';
-    ctx.fillStyle = VARIANT_COLOR[variant];
+    ctx.fillStyle = col[variant];
     ctx.fillText(labelFor(variant), px(lastK) + dx + (variant === 'hybrid' ? 14 : 10), py(pts[lastK]) + (variant === 'mpi' ? 16 : 4));
   });
   ctx.lineWidth = 1;
@@ -469,7 +491,7 @@ function drawChart() {
   const l = data.last;
   const live = data.series[l.variant] && data.series[l.variant][l.workers];
   if (l.N === data.N && live !== undefined) {
-    ctx.strokeStyle = '#ff8a33';
+    ctx.strokeStyle = col.live;
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(px(l.workers) + DODGE[l.variant], py(live), 9, 0, Math.PI * 2); ctx.stroke();
     ctx.lineWidth = 1;
@@ -486,7 +508,11 @@ function updateDiffer() {
 function setVariant(variant) {
   currentVariant = variant;
   document.body.dataset.variant = variant;
-  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.variant === variant));
+  document.querySelectorAll('.tab').forEach((b) => {
+    const on = b.dataset.variant === variant;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
   $('headline').textContent = COPY[variant][0];
   $('headline-sub').textContent = COPY[variant][1];
   $('animation-title').textContent = `Execution model — ${labelFor(variant)}`;
@@ -507,7 +533,7 @@ function setupLivePreviewFields() {
   ['field-threads', 'field-processes', 'field-combo'].forEach((id) => {
     $(id).addEventListener('change', () => { updateEdgeRail(); buildAnimation(currentVariant); });
   });
-  ['field-N', 'field-algo', 'field-block_size'].forEach((id) => {
+  ['field-N', 'field-seed', 'field-algo', 'field-block_size'].forEach((id) => {
     $(id).addEventListener('change', () => {
       updateEdgeRail();
       if (currentVariant === 'openmp') buildAnimation('openmp');
@@ -518,21 +544,50 @@ function setupLivePreviewFields() {
   });
 }
 
-// Projector lamp: panels with .lit glow where the pointer is.
+// Projector lamp: panels with .lit glow where the pointer is. The panel rect is cached
+// (dropped on scroll, resize or a new panel) and the paint runs at most once per frame.
 function setupLamp() {
+  let lit = null;
+  let rect = null;
+  let x = 0;
+  let y = 0;
+  let queued = false;
+  const paint = () => {
+    queued = false;
+    if (!lit) return; // the pointer left before this frame ran
+    rect = rect || lit.getBoundingClientRect();
+    lit.style.setProperty('--mx', `${x - rect.left}px`);
+    lit.style.setProperty('--my', `${y - rect.top}px`);
+  };
   document.addEventListener('pointermove', (e) => {
     const el = e.target.closest && e.target.closest('.lit');
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${e.clientX - r.left}px`);
-    el.style.setProperty('--my', `${e.clientY - r.top}px`);
+    if (el !== lit) { lit = el; rect = null; }
+    if (!lit) return;
+    x = e.clientX;
+    y = e.clientY;
+    if (!queued) { queued = true; requestAnimationFrame(paint); }
   }, { passive: true });
+  const dropRect = () => { rect = null; };
+  window.addEventListener('scroll', dropRect, { passive: true, capture: true });
+  window.addEventListener('resize', dropRect);
   document.addEventListener('pointerout', (e) => {
     const el = e.target.closest && e.target.closest('.lit');
     if (el && !el.contains(e.relatedTarget)) {
       el.style.removeProperty('--mx');
       el.style.removeProperty('--my');
+      if (el === lit) { lit = null; rect = null; }
     }
+  });
+}
+
+// Wide tables on phones: fade the right edge while more columns hide past it.
+function setupScrollHints() {
+  document.querySelectorAll('.table-wrap, .differ .strip').forEach((box) => {
+    const update = () => box.classList.toggle('scroll-more', box.scrollLeft + box.clientWidth < box.scrollWidth - 1);
+    box.addEventListener('scroll', update, { passive: true });
+    const watch = new ResizeObserver(update); // also catches rows added to the run log
+    watch.observe(box);
+    box.querySelectorAll('table').forEach((t) => watch.observe(t));
   });
 }
 
@@ -592,6 +647,8 @@ document.addEventListener('DOMContentLoaded', () => {
   setupTabs();
   setupLivePreviewFields();
   setupLamp();
+  renderHistory(); // shows the empty-log row
+  setupScrollHints();
   setupForm();
   const fromHash = location.hash.slice(1);
   setVariant(COPY[fromHash] ? fromHash : currentVariant); // #openmp etc. opens that reel

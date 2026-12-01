@@ -19,6 +19,8 @@
   --panel-2: #181b1f;
   --line: #2a2e31;
   --line-hi: #444a50;
+  --grid: #23272b; /* chart grid lines */
+  --field-line: #62676b; /* form-field edges: 3.2:1 on panel, the WCAG 1.4.11 floor */
   --cell-bg: #1d2024;
 
   --ink: #c4c8cb;
@@ -142,7 +144,7 @@ h1 {
 }
 .slate label { display: flex; flex-direction: column; gap: 0.28rem; font: 600 0.72rem/1.1 var(--label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .slate select, .slate input {
-  background-color: var(--leader); color: var(--ink); border: 1px solid var(--line); border-radius: 4px;
+  background-color: var(--leader); color: var(--ink); border: 1px solid var(--field-line); border-radius: 4px;
   padding: 0.45rem 0.55rem; font: 500 0.92rem/1.1 var(--mono); width: 100%; min-width: 0;
 }
 .slate select {
@@ -151,8 +153,9 @@ h1 {
 }
 .slate input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .slate input[type=number]::-webkit-inner-spin-button, .slate input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.slate select:hover, .slate input:hover { border-color: var(--line-hi); }
-.slate-go { display: flex; flex-direction: column; align-items: flex-start; gap: 0.3rem; }
+.slate select:hover, .slate input:hover { border-color: var(--muted); }
+/* always the last column, so Run sits in the same spot for every variant */
+.slate-go { grid-column: -2 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 0.3rem; }
 
 #run-btn {
   position: relative; min-width: 8.5rem; height: 2.5rem; padding: 0 2.2rem; cursor: pointer;
@@ -170,8 +173,8 @@ h1 {
 #status-msg { font: 500 0.78rem/1.3 var(--mono); color: var(--muted); min-height: 1em; }
 #status-msg.error { color: var(--fogged); }
 
-/* panels with a projector lamp that follows the pointer */
-.lit { background-image: radial-gradient(280px circle at var(--mx, -999px) var(--my, -999px), rgba(255,138,51,.06), transparent 70%); }
+/* panels with a projector lamp that follows the pointer: neutral emulsion light, since orange is live-only */
+.lit { background-image: radial-gradient(280px circle at var(--mx, -999px) var(--my, -999px), color-mix(in srgb, var(--emulsion) 5%, transparent), transparent 70%); }
 .reel, .dev, .chart-wrap { background-color: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1.1rem 1.25rem 1.25rem; margin-bottom: 1.5rem; }
 
 /* --- the live light leak: edge-hugging, hot core, ragged grainy edge; shown only while live --- */
@@ -254,6 +257,7 @@ details.raw pre { white-space: pre-wrap; margin: 0.5rem 0 0; font: 400 0.8rem/1.
 .log-grid { display: grid; gap: 1.25rem; }
 .chart-wrap { margin-bottom: 0; }
 #chart { width: 100%; height: auto; display: block; }
+.chart-empty { margin: 0; padding: 1.4rem 0.25rem 0.6rem; font: 400 0.8rem/1.5 var(--mono); color: var(--muted); }
 #legend { display: flex; gap: 1.3rem; margin-top: 0.6rem; font: 500 0.75rem/1 var(--label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); flex-wrap: wrap; }
 #legend span { display: inline-flex; align-items: center; gap: 0.45rem; }
 #legend i { width: 0.7rem; height: 0.7rem; display: inline-block; background: var(--c); }
@@ -261,11 +265,18 @@ details.raw pre { white-space: pre-wrap; margin: 0.5rem 0 0; font: 400 0.8rem/1.
 #legend i.m-diamond { transform: rotate(45deg) scale(0.85); }
 #legend i.m-triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .table-wrap { overflow-x: auto; }
+/* scroll cue: the right edge fades while more columns hide past it (class set in demo.js) */
+.table-wrap.scroll-more, .differ .strip.scroll-more {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 3rem), transparent);
+          mask-image: linear-gradient(90deg, #000 calc(100% - 3rem), transparent);
+}
 table { width: 100%; border-collapse: collapse; font: 400 0.85rem/1.4 var(--mono); font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font: 600 0.7rem/1.2 var(--label); letter-spacing: 0.14em; text-transform: uppercase; }
 #history-table td:first-child { font: 400 1.5rem/1 var(--pencil); color: var(--emulsion); }
 #history-table td.speed { color: var(--ink); font-weight: 500; }
+#history-table tr.log-empty td { padding: 1rem 0.75rem; white-space: normal; font: 400 0.8rem/1.5 var(--mono); color: var(--muted); border-bottom: 0; }
+#history-table tr.log-empty span { display: block; max-width: calc(100vw - 4.5rem); } /* the headers widen the table past a phone screen; keep the sentence in view */
 tr.status-error td { color: var(--fogged); }
 .log > .hint { display: block; margin: 0.9rem 0 0; max-width: 72ch; }
 
@@ -281,20 +292,23 @@ tr.status-error td { color: var(--fogged); }
 .omp-mat > * { position: relative; z-index: 1; }
 .omp-mat figcaption { font: 500 0.78rem/1.3 var(--label); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.45rem; }
 .omp-mat figcaption b { font: 800 1.3rem/1 var(--display); letter-spacing: 0.04em; color: var(--emulsion); margin-right: 0.35rem; }
-.omp-mat-body { display: flex; gap: 0.3rem; }
-.omp-gutter { display: flex; flex-direction: column; width: 1.5rem; flex: none; }
-.omp-tag { display: flex; align-items: center; justify-content: center; font: 500 0.66rem/1 var(--mono); color: var(--tc); }
-.omp-grid { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(16, 1fr); gap: 1px; aspect-ratio: 1; }
+/* 8x8 digits; first column holds the owner tags. Cells fit three digits (C <= 8*9*9 = 648). */
+.omp-model { margin: 0 0 0.6rem; font: 500 0.8rem/1.4 var(--mono); color: var(--muted); }
+.omp-grid { display: grid; grid-template-columns: 1.6rem repeat(8, minmax(0, 1fr)); gap: 2px; }
+.omp-tag { grid-column: 1; display: flex; align-items: center; justify-content: center; font: 500 0.66rem/1 var(--mono); color: var(--tc); }
 .omp-cell {
-  background: color-mix(in oklab, var(--tc, var(--muted)) calc(14% + var(--p, 0) * 86%), var(--cell-bg));
-  border-radius: 1px; transition: background-color 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease;
+  aspect-ratio: 1; display: grid; place-items: center; min-width: 0;
+  font: 500 0.82rem/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink);
+  background: color-mix(in oklab, var(--tc, var(--muted)) 14%, var(--cell-bg));
+  border-radius: 2px; transition: background-color 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
 }
-.omp-grid[data-m="b"] .omp-cell { background: color-mix(in oklab, var(--muted) 16%, var(--cell-bg)); }
-.omp-cell.hot-a { background: var(--tc); box-shadow: inset 0 0 0 1.5px #f1ece4; }
+.omp-grid[data-m="c"] .omp-cell { background: color-mix(in oklab, var(--tc) 7%, var(--cell-bg)); }
+.omp-grid[data-m="c"] .omp-cell.filled { background: color-mix(in oklab, var(--tc) 30%, var(--cell-bg)); color: #ece3d6; }
+.omp-cell.read { background: color-mix(in oklab, var(--tc, var(--muted)) 46%, var(--cell-bg)); color: #f1ece4; }
 .omp-cell.hot-c { box-shadow: inset 0 0 0 1.5px #f1ece4; }
-.omp-grid[data-m="b"] .omp-cell.hot-b { background: color-mix(in oklab, var(--tc) calc(var(--r, 1) * 100%), var(--cell-bg)); }
+.stage.playing .omp-cell.hot-c { box-shadow: inset 0 0 0 2px var(--leak); } /* the live multiply */
 .omp-cell.dim { opacity: 0.28; }
-.omp-cell.probe { box-shadow: inset 0 0 0 1.5px var(--leak); filter: brightness(1.3); }
+.omp-cell.probe { box-shadow: inset 0 0 0 1.5px var(--leak); color: #f1ece4; }
 
 .omp-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.9rem; }
 .omp-btn {
@@ -337,13 +351,22 @@ tr.status-error td { color: var(--fogged); }
 .omp-detail { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.55; color: var(--muted); max-width: 72ch; }
 .omp-detail p { margin: 0 0 0.55rem; }
 .omp-detail b { color: var(--ink); font-weight: 600; }
+.omp-formula { white-space: nowrap; font: 500 0.88rem/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
 .omp-detail pre { margin: 0.55rem 0; padding: 0.7rem 0.9rem; overflow-x: auto; background: var(--leader); border: 1px solid var(--line); border-radius: 5px; font: 400 0.8rem/1.6 var(--mono); color: var(--ink); }
 .omp-foot { margin: 0.9rem 0 0; font-size: 0.8rem; color: var(--muted); max-width: 72ch; line-height: 1.5; }
 
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--leak); outline-offset: 2px; }
 
+/* below 1360 the hardware line tucks under the brand so the tabs keep one row (down to ~1040px) */
+@media (max-width: 1360px) {
+  .bar { grid-template-columns: auto 1fr; row-gap: 0.15rem; }
+  .brand { grid-row: 1; align-self: end; }
+  .hw { grid-column: 1; grid-row: 2; align-self: start; text-align: left; letter-spacing: 0.08em; }
+  .tabs { grid-column: 2; grid-row: 1 / span 2; justify-content: flex-end; }
+}
 @media (max-width: 980px) {
   .bar { grid-template-columns: 1fr; gap: 0.75rem; padding: 0.75rem 1rem; position: static; }
+  .brand, .hw, .tabs { grid-column: auto; grid-row: auto; align-self: auto; }
   .tabs { justify-content: flex-start; }
   .hw { text-align: left; }
   .hero { grid-template-columns: 1fr; gap: 1rem; }
@@ -356,7 +379,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .slate { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .omp-mats { display: flex; gap: 0.6rem; padding: 32px 10px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .omp-op { display: none; }
-  .omp-mat { flex: 0 0 82%; scroll-snap-align: center; }
+  .omp-mat { flex: 0 0 86%; scroll-snap-align: center; padding: 0.5rem; }
+  .omp-grid { grid-template-columns: 1.2rem repeat(8, minmax(0, 1fr)); gap: 1px; }
+  .omp-cell { font-size: 0.7rem; }
   .omp-transport { position: sticky; bottom: 0; z-index: 5; background: var(--panel); padding: 0.6rem 0; margin-top: 0.5rem; border-top: 1px solid var(--line); }
   .omp-lane { grid-template-columns: 3rem 1fr; }
   .omp-lane .omp-track { grid-column: 1 / -1; }

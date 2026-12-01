@@ -1,0 +1,343 @@
+// Interactive, slowed-down model of how workers split A x B = C, drawn on 8x8
+// matrices of real digits generated from the form's seed. Rows are assigned
+// by an owner map (model row -> worker id); OpenMP builds it with the exact
+// split of the C code (base = rows/T, the first rows%T threads get one extra).
+// It is a model, not a measurement: the real binary runs via the Run button.
+(function () {
+  'use strict';
+
+  const M = 8;                // model matrices are M x M (8 divides by 1, 2, 4, 8)
+  const STEP_SECONDS = 0.45;  // one cell-step at 1x: fixed, so fewer steps per worker visibly finish sooner
+  const SPEEDS = [0.25, 0.5, 1, 2];
+  let speed = 1;
+  let raf = 0;
+  let mounted = null;         // stage of the live mount, so its click handler can be dropped
+
+  const svg = (body, fill) =>
+    `<svg viewBox="0 0 24 24" width="18" height="18" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const ICON = {
+    restart: svg('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'),
+    back: svg('<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/>'),
+    forward: svg('<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>'),
+    play: svg('<polygon points="6 4 20 12 6 20 6 4"/>', true),
+    pause: svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>', true),
+  };
+
+  // Same formula as openmp_only.c / mpi_only.c: base = rows/parts, first rows%parts
+  // parts get one extra row. Returns the owner map: owners[row] = worker id.
+  function splitRows(parts, rows = M) {
+    const base = Math.floor(rows / parts);
+    const rem = rows % parts;
+    const owners = [];
+    for (let t = 0; t < parts; t++) {
+      for (let i = 0; i < base + (t < rem ? 1 : 0); i++) owners.push(t);
+    }
+    return owners;
+  }
+
+  // Small seeded PRNG so the same seed always draws the same digits.
+  function mulberry32(a) {
+    return function () {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Self-check, once per mount: the values the model shows equal A·B computed
+  // independently in the C code's i-k-j loop order, every row has one owner,
+  // and the real row ranges derived from the owner map match the C split of N.
+  function selfCheck(A, B, C, owners, cells, realRows, N) {
+    const ref = new Array(M * M).fill(0);
+    for (let i = 0; i < M; i++) {
+      for (let k = 0; k < M; k++) {
+        for (let j = 0; j < M; j++) ref[i * M + j] += A[i * M + k] * B[k * M + j];
+      }
+    }
+    console.assert(ref.every((v, x) => v === C[x]), 'matrix explorer: shown C != A·B');
+    console.assert(owners.length === M && owners.every((w) => w >= 0 && w < cells.length), 'matrix explorer: bad owner map');
+    console.assert(cells.reduce((n, c) => n + c.length, 0) === M * M, 'matrix explorer: cells not covered exactly once');
+    const base = Math.floor(N / cells.length);
+    const rem = N % cells.length;
+    console.assert(realRows.every((r, t) => r.lo === t * base + Math.min(t, rem) && r.hi - r.lo + 1 === base + (t < rem ? 1 : 0)),
+      'matrix explorer: model rows do not map onto the real row split');
+  }
+
+  function unmount() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (mounted) mounted.onclick = null;
+    mounted = null;
+  }
+
+  // cfg: { N, seed, algo, blockSize, owners: [row -> worker id] (length 8), labels: [worker label] }
+  function mount(stage, cfg) {
+    unmount();
+    mounted = stage;
+    const { N, algo, owners, labels } = cfg;
+    const W = labels.length;
+
+    const rand = mulberry32(Number.isInteger(cfg.seed) ? cfg.seed : 42);
+    const A = Array.from({ length: M * M }, () => Math.floor(rand() * 10));
+    const B = Array.from({ length: M * M }, () => Math.floor(rand() * 10));
+    const C = Array.from({ length: M * M }, (_, x) => {
+      const i = Math.floor(x / M);
+      const j = x % M;
+      let sum = 0;
+      for (let k = 0; k < M; k++) sum += A[i * M + k] * B[k * M + j];
+      return sum;
+    });
+
+    // Each worker's own cells of C, row by row: one cell (one dot product) per step.
+    const cells = labels.map(() => []);
+    owners.forEach((w, i) => { for (let j = 0; j < M; j++) cells[w].push({ i, j }); });
+    const L = Math.max(...cells.map((c) => c.length));
+    const modelRows = cells.map((c) => ({ lo: c[0].i, hi: c[c.length - 1].i }));
+    const realRows = modelRows.map((r) => ({ lo: Math.floor((r.lo * N) / M), hi: Math.floor(((r.hi + 1) * N) / M) - 1 }));
+    selfCheck(A, B, C, owners, cells, realRows, N);
+
+    let s = 0;            // position: 0 = ① Split, k = k cell-steps done by every worker
+    let pos = 0;          // fractional playback position
+    let playing = false;
+    let last = 0;
+    let focus = null;     // worker id or null
+
+    // Owner tags span each contiguous run of rows in the first grid column.
+    const tags = () => {
+      let out = '';
+      for (let r = 0; r < M;) {
+        let e = r;
+        while (e < M && owners[e] === owners[r]) e++;
+        out += `<span class="omp-tag" style="--tc:var(--t${owners[r]});grid-row:${r + 1} / ${e + 1}">${labels[owners[r]]}</span>`;
+        r = e;
+      }
+      return out;
+    };
+    const cellsHtml = (m) => Array.from({ length: M * M }, (_, x) => {
+      const r = Math.floor(x / M);
+      const tc = m === 'b' ? '' : ` style="--tc:var(--t${owners[r]})"`;
+      const v = m === 'a' ? A[x] : m === 'b' ? B[x] : '';
+      return `<span class="omp-cell" data-r="${r}" data-c="${x % M}"${tc}>${v}</span>`;
+    }).join('');
+
+    stage.className = 'stage omp';
+    stage.innerHTML = `
+      <p class="omp-model">Model: 8&times;8 sample numbers. The real run multiplies ${N}&times;${N} random doubles. One model row = ${N / M} real rows.</p>
+      <div class="omp-mats">
+        <figure class="omp-mat">
+          <figcaption><b>A</b> <span>read &mdash; own rows only</span></figcaption>
+          <div class="omp-grid" data-m="a">${tags()}${cellsHtml('a')}</div>
+        </figure>
+        <span class="omp-op" aria-hidden="true">&times;</span>
+        <figure class="omp-mat">
+          <figcaption><b>B</b> <span>read &mdash; shared by all</span></figcaption>
+          <div class="omp-grid" data-m="b"><span class="omp-tag" style="grid-row:1 / ${M + 1}"></span>${cellsHtml('b')}</div>
+        </figure>
+        <span class="omp-op" aria-hidden="true">=</span>
+        <figure class="omp-mat">
+          <figcaption><b>C</b> <span>written &mdash; own rows only</span></figcaption>
+          <div class="omp-grid" data-m="c">${tags()}${cellsHtml('c')}</div>
+        </figure>
+      </div>
+      <div class="omp-transport">
+        <button type="button" class="omp-btn" data-act="restart" aria-label="Restart">${ICON.restart}</button>
+        <button type="button" class="omp-btn" data-act="back" aria-label="Step back">${ICON.back}</button>
+        <button type="button" class="omp-btn omp-play" data-act="play" aria-label="Play"></button>
+        <button type="button" class="omp-btn" data-act="forward" aria-label="Step forward">${ICON.forward}</button>
+        <input type="range" class="omp-scrub" min="0" max="${L}" value="0" step="1" aria-label="Cell-steps done by each thread">
+        <span class="omp-count"></span>
+        <div class="omp-speed" role="group" aria-label="Playback speed">${SPEEDS
+          .map((v) => `<button type="button" data-speed="${v}" aria-pressed="${v === speed}">${v}&times;</button>`)
+          .join('')}</div>
+      </div>
+      <div class="omp-lanes" role="group" aria-label="Threads — click one to follow it"></div>
+      <p class="omp-phase" role="status"></p>
+      <div class="omp-detail"></div>
+      <p class="omp-foot">A slowed-down model of the row split in <code>openmp_only.c</code>. One step = every thread computes one of its own cells of C (one dot product) at the same time: the ideal case, not a timing. ${algo === 'blocked' ? `The blocked kernel visits the same cells tile by tile (block_size ${cfg.blockSize}); here they fill one by one. ` : ''}The real binary finishes in milliseconds &mdash; press <b>Run</b> to execute it for real.</p>`;
+
+    const $ = (sel) => stage.querySelector(sel);
+    const grid = (m) => [...stage.querySelectorAll(`.omp-grid[data-m="${m}"] .omp-cell`)];
+    const el = { a: grid('a'), b: grid('b'), c: grid('c') };
+
+    const lanesEl = $('.omp-lanes');
+    lanesEl.innerHTML = labels.map((lab, t) => `
+      <button type="button" class="omp-lane" data-t="${t}" aria-pressed="false" style="--tc:var(--t${t})">
+        <span class="omp-chip"><i></i>${lab}</span>
+        <span class="omp-rows">rows ${realRows[t].lo}–${realRows[t].hi}</span>
+        <span class="omp-track"><i></i></span>
+        <span class="omp-status"></span>
+      </button>`).join('');
+    const lanes = [...lanesEl.children];
+
+    const phaseEl = $('.omp-phase');
+    const detailEl = $('.omp-detail');
+    const countEl = $('.omp-count');
+    const scrub = $('.omp-scrub');
+    const playBtn = $('.omp-play');
+
+    // The cell worker t computes at the current step, or null (split, or it already finished).
+    const hotOf = (t) => (s >= 1 && s <= cells[t].length ? cells[t][s - 1] : null);
+
+    function render() {
+      const filled = new Uint8Array(M * M);
+      cells.forEach((list, t) => { for (let n = 0; n < Math.min(s, list.length); n++) filled[list[n].i * M + list[n].j] = 1; });
+
+      const hotC = new Uint8Array(M * M);
+      const readRow = new Uint8Array(M);
+      const readCol = new Uint8Array(M);
+      for (let t = 0; t < W; t++) {
+        const h = hotOf(t);
+        if (!h || (focus !== null && focus !== t)) continue;
+        hotC[h.i * M + h.j] = 1;
+        readRow[h.i] = 1;
+        readCol[h.j] = 1;
+      }
+
+      for (let x = 0; x < M * M; x++) {
+        const r = Math.floor(x / M);
+        const c = x % M;
+        const dim = focus !== null && owners[r] !== focus;
+        el.a[x].classList.toggle('read', !!readRow[r]);
+        el.a[x].classList.toggle('dim', dim);
+        el.b[x].classList.toggle('read', !!readCol[c]);
+        const cc = el.c[x];
+        cc.classList.toggle('filled', !!filled[x]);
+        cc.classList.toggle('hot-c', !!hotC[x]);
+        cc.classList.toggle('dim', dim);
+        cc.textContent = filled[x] ? C[x] : '';
+      }
+
+      lanes.forEach((ln, t) => {
+        const len = cells[t].length;
+        const done = s >= len;
+        ln.style.setProperty('--w', (Math.min(s, len) / len).toFixed(3));
+        ln.setAttribute('aria-pressed', String(focus === t));
+        ln.classList.toggle('dim', focus !== null && focus !== t);
+        ln.classList.toggle('done', done);
+        const h = hotOf(t);
+        ln.querySelector('.omp-status').textContent = s === 0
+          ? `${len} cells to compute`
+          : s >= L
+            ? 'done'
+            : done && !h
+              ? 'done · waiting at barrier'
+              : `cell ${s}/${len} · C[${h.i}][${h.j}]`;
+      });
+
+      phaseEl.textContent = s === 0
+        ? (W === 1
+          ? `① Split: with one thread there is no team to fork — ${labels[0]} owns all ${M} rows.`
+          : `① Split: the master thread forks a team of ${W} threads; each one owns ${M / W} of the ${M} rows of A and C.`)
+        : s >= L
+          ? 'Join: every thread reached the implicit barrier at the end of the parallel region — C is complete.'
+          : `③ All at once (ideal model): every thread computes one of its own cells per step, all at the same time.`;
+
+      countEl.innerHTML = `<b>${s}</b> / ${L} steps`;
+      scrub.value = s;
+      stage.classList.toggle('playing', playing);
+      playBtn.innerHTML = playing ? ICON.pause : ICON.play;
+      playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      renderDetail();
+    }
+
+    function renderDetail() {
+      if (focus === null) {
+        detailEl.innerHTML = `<p>The team splits the ${M} rows of C into <b>${W}</b> contiguous band${W > 1 ? 's' : ''}. Each thread multiplies its own rows of A by all of B &mdash; no two threads ever touch the same cell of C, so no locks are needed. With ${W} thread${W > 1 ? 's' : ''} the ${M * M} cells take <b>${L}</b> steps. <b>Click a thread or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.</p>`;
+        return;
+      }
+      const t = focus;
+      const len = cells[t].length;
+      const { lo, hi } = realRows[t];
+      const mr = modelRows[t];
+      const code = algo === 'naive'
+        ? `#pragma omp parallel for schedule(static)\nfor (i = ${lo}; i < ${hi + 1}; i++)       // ${labels[t]}'s rows\n  for (k = 0; k < ${N}; k++)\n    for (j = 0; j < ${N}; j++)\n      C[i][j] += A[i][k] * B[k][j];`
+        : `#pragma omp parallel\nmy_rows = ${lo}..${hi}                // ${labels[t]}'s slice\nmultiply_blocked(A+${lo}, B, C+${lo}, ${hi - lo + 1}, ${N}, ${cfg.blockSize});\n  // tiles: ii -> kk -> jj`;
+      const h = hotOf(t);
+      let now;
+      if (s === 0) now = `It has ${len} cells of C to compute, one per step.`;
+      else if (h) now = `Step ${s}: <span class="omp-formula">C[${h.i}][${h.j}] = &Sigma;<sub>k</sub> A[${h.i}][k]&middot;B[k][${h.j}] = <b>${C[h.i * M + h.j]}</b></span> (row ${h.i} of A against column ${h.j} of B).`;
+      else if (s >= L) now = `${labels[t]} is done and the team has joined.`;
+      else now = `${labels[t]} is done and waiting at the barrier for the other threads.`;
+      const rowsTxt = mr.lo === mr.hi ? `row ${mr.lo}` : `rows ${mr.lo}–${mr.hi}`;
+      detailEl.innerHTML = `<p><b style="color:var(--t${t})">${labels[t]}</b> owns model ${rowsTxt} = real rows <b>${lo}–${hi}</b> of C (${hi - lo + 1} of ${N}). ${now}</p><pre>${code}</pre><p>It reads only its own rows of A plus all of B (shared, never written) and writes only its own rows of C.</p>`;
+    }
+
+    function setStep(v) {
+      s = Math.max(0, Math.min(L, v));
+      pos = s;
+      render();
+    }
+
+    function pause() {
+      playing = false;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      render();
+    }
+
+    function frame(ts) {
+      if (!playing) return;
+      pos = Math.min(L, pos + ((ts - last) / 1000) * (speed / STEP_SECONDS));
+      last = ts;
+      const next = Math.floor(pos);
+      if (next !== s) { s = next; render(); }
+      if (pos >= L) pause();
+      else raf = requestAnimationFrame(frame);
+    }
+
+    function play() {
+      if (s >= L) setStep(0);
+      playing = true;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+      render();
+    }
+
+    // onclick (not addEventListener): the stage element outlives each mount.
+    stage.onclick = (e) => {
+      const act = e.target.closest('[data-act]');
+      if (act) {
+        const a = act.dataset.act;
+        if (a === 'play') { if (playing) pause(); else play(); }
+        else { pause(); setStep(a === 'restart' ? 0 : s + (a === 'forward' ? 1 : -1)); }
+        return;
+      }
+      const sp = e.target.closest('[data-speed]');
+      if (sp) {
+        speed = Number(sp.dataset.speed);
+        stage.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(b === sp)));
+        return;
+      }
+      const lane = e.target.closest('.omp-lane');
+      const cell = e.target.closest('.omp-grid[data-m="a"] .omp-cell, .omp-grid[data-m="c"] .omp-cell');
+      const pick = lane ? Number(lane.dataset.t) : cell ? owners[Number(cell.dataset.r)] : null;
+      if (pick !== null) {
+        focus = focus === pick ? null : pick;
+        render();
+      }
+    };
+
+    scrub.addEventListener('input', () => setStep(Number(scrub.value)));
+
+    // Hover a cell of C: light up the row of A and the column of B it needs.
+    let probed = [];
+    const clearProbe = () => { probed.forEach((p) => p.classList.remove('probe')); probed = []; };
+    const gridC = $('.omp-grid[data-m="c"]');
+    gridC.addEventListener('mouseover', (e) => {
+      const cell = e.target.closest('.omp-cell');
+      if (!cell) return;
+      clearProbe();
+      const r = Number(cell.dataset.r);
+      const c = Number(cell.dataset.c);
+      for (let k = 0; k < M; k++) probed.push(el.a[r * M + k], el.b[k * M + c]);
+      probed.push(cell);
+      probed.forEach((p) => p.classList.add('probe'));
+    });
+    gridC.addEventListener('mouseleave', clearProbe);
+
+    render();
+  }
+
+  window.MatrixExplorer = { mount, unmount, splitRows };
+})();
