@@ -2,8 +2,8 @@
 // the four existing endpoints (/api/sequential, /api/openmp, /api/mpi,
 // /api/hybrid) and renders the real response. The animations are a labelled
 // model of each variant's execution strategy, decoupled from real timing
-// (the binaries print no mid-run progress). OpenMP uses the interactive
-// explorer in matrix_explorer.js; the others use the simple lane model below.
+// (the binaries print no mid-run progress): every variant uses the interactive
+// explorer in matrix_explorer.js.
 
 // Chart series are pale emulsion weights told apart by marker and label, never by hue
 // (hue belongs to threads in the explorer). Values live as tokens in style.css :root.
@@ -37,12 +37,10 @@ const COPY = {
   mpi: ['Many programs, passing rows.', 'Separate processes: the root scatters rows, every rank computes, the root gathers the result.'],
   hybrid: ['Ranks that run threads.', 'MPI processes split the rows; inside each process, OpenMP threads run the blocked kernel.'],
 };
-const CELLS_PER_LANE = 16;
 const MAX_CHART_RUNS = 40;
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let currentVariant = 'sequential';
-let phaseTimer = null;
 const history = [];
 
 function labelFor(variant) {
@@ -77,122 +75,38 @@ function updateEdgeRail() {
   $('edge-rail').textContent = `PDC · ${currentVariant} · N=${N}${detail} · 16MM`;
 }
 
-function ompConfig() {
-  const threads = parseInt($('field-threads').value, 10) || 1;
-  const seed = parseInt($('field-seed').value, 10); // NaN for '' or '-': the explorer then uses 42, like collectParams
+// Explorer config for a variant, read from the form: P ranks x T threads per rank
+// (Sequential 1x1, OpenMP 1xT, MPI Px1), with the kernel each binary really runs.
+function explorerConfig(variant) {
+  let P = 1;
+  let T = 1;
+  let algo = $('field-algo').value;
+  let blockSize = parseInt($('field-block_size').value, 10);
+  if (variant === 'openmp') T = parseInt($('field-threads').value, 10) || 1;
+  if (variant === 'mpi') {
+    P = parseInt($('field-processes').value, 10) || 1;
+    algo = 'naive'; // mpi_only.c has the naive kernel only
+  }
+  if (variant === 'hybrid') {
+    [P, T] = $('field-combo').value.split(',').map(Number);
+    algo = 'blocked'; // hybrid.c always runs the blocked kernel
+    blockSize = parseInt($('field-block_size_hybrid').value, 10);
+  }
+  const label = (w) => (variant === 'mpi' ? `R${w}` : variant === 'hybrid' ? `R${Math.floor(w / T)}\u00b7T${w % T}` : `T${w}`);
   return {
+    variant,
     N: parseInt($('field-N').value, 10),
-    seed,
-    algo: $('field-algo').value,
-    blockSize: parseInt($('field-block_size').value, 10),
-    owners: window.MatrixExplorer.splitRows(threads),
-    labels: Array.from({ length: threads }, (_, t) => `T${t}`),
+    seed: parseInt($('field-seed').value, 10), // NaN for '' or '-': the explorer then uses 42, like collectParams
+    algo,
+    blockSize,
+    ranks: P,
+    owners: window.MatrixExplorer.splitRanks(P, T),
+    labels: Array.from({ length: P * T }, (_, w) => label(w)),
   };
-}
-
-function makeLane(label) {
-  const lane = document.createElement('div');
-  lane.className = 'lane';
-  lane.innerHTML = `<div class="lane-label">${escapeHtml(label)}</div><div class="cells"></div>`;
-  const cells = lane.querySelector('.cells');
-  for (let i = 0; i < CELLS_PER_LANE; i++) {
-    const cell = document.createElement('div');
-    cell.className = 'cell';
-    cells.appendChild(cell);
-  }
-  const scanner = document.createElement('div');
-  scanner.className = 'scanner';
-  cells.appendChild(scanner);
-  return lane;
-}
-
-function stopPhaseCycle() {
-  if (phaseTimer) {
-    clearTimeout(phaseTimer);
-    phaseTimer = null;
-  }
-}
-
-function startPhaseCycle(stage) {
-  const phases = [['phase-scatter', 450], ['phase-compute', 1800], ['phase-gather', 450]];
-  let idx = 0;
-  const tick = () => {
-    stage.classList.remove('phase-scatter', 'phase-compute', 'phase-gather');
-    stage.classList.add(phases[idx][0]);
-    phaseTimer = setTimeout(() => {
-      idx = (idx + 1) % phases.length;
-      tick();
-    }, phases[idx][1]);
-  };
-  tick();
 }
 
 function buildAnimation(variant) {
-  stopPhaseCycle();
-  window.MatrixExplorer.unmount();
-  const stage = $('animation-stage');
-  stage.innerHTML = '';
-  stage.className = 'stage';
-
-  if (variant === 'sequential') {
-    stage.classList.add('always-compute');
-    const row = document.createElement('div');
-    row.className = 'rank-row';
-    const box = document.createElement('div');
-    box.className = 'rank-box';
-    box.innerHTML = '<div class="rank-label">Single worker, whole matrix</div>';
-    box.appendChild(makeLane(''));
-    row.appendChild(box);
-    stage.appendChild(row);
-    return;
-  }
-
-  if (variant === 'openmp') {
-    window.MatrixExplorer.mount(stage, ompConfig());
-    return;
-  }
-
-  // mpi or hybrid: root -> scatter -> per-rank compute -> gather -> root
-  let processes;
-  let threadsPerRank;
-  if (variant === 'mpi') {
-    processes = parseInt($('field-processes').value, 10) || 1;
-    threadsPerRank = 1;
-  } else {
-    const [p, t] = $('field-combo').value.split(',').map(Number);
-    processes = p;
-    threadsPerRank = t;
-  }
-
-  const rootRow = document.createElement('div');
-  rootRow.className = 'root-row';
-  rootRow.innerHTML = '<div class="root-box">Root &mdash; Scatterv / Bcast / Gatherv</div>';
-  stage.appendChild(rootRow);
-
-  const arrowRow = document.createElement('div');
-  arrowRow.className = 'arrow-row';
-  for (let i = 0; i < processes; i++) {
-    const arrow = document.createElement('span');
-    arrow.className = 'arrow';
-    arrow.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14"/><path d="m6 12 6 6 6-6"/></svg>';
-    arrowRow.appendChild(arrow);
-  }
-  stage.appendChild(arrowRow);
-
-  const rankRow = document.createElement('div');
-  rankRow.className = 'rank-row';
-  for (let i = 0; i < processes; i++) {
-    const box = document.createElement('div');
-    box.className = 'rank-box';
-    box.innerHTML = `<div class="rank-label">Rank ${i}</div>`;
-    for (let j = 0; j < threadsPerRank; j++) {
-      box.appendChild(makeLane(threadsPerRank > 1 ? `T${j}` : ''));
-    }
-    rankRow.appendChild(box);
-  }
-  stage.appendChild(rankRow);
-
-  startPhaseCycle(stage);
+  window.MatrixExplorer.mount($('animation-stage'), explorerConfig(variant));
 }
 
 function collectParams(variant) {
@@ -530,14 +444,8 @@ function setupTabs() {
 }
 
 function setupLivePreviewFields() {
-  ['field-threads', 'field-processes', 'field-combo'].forEach((id) => {
+  ['field-threads', 'field-processes', 'field-combo', 'field-N', 'field-seed', 'field-algo', 'field-block_size', 'field-block_size_hybrid'].forEach((id) => {
     $(id).addEventListener('change', () => { updateEdgeRail(); buildAnimation(currentVariant); });
-  });
-  ['field-N', 'field-seed', 'field-algo', 'field-block_size'].forEach((id) => {
-    $(id).addEventListener('change', () => {
-      updateEdgeRail();
-      if (currentVariant === 'openmp') buildAnimation('openmp');
-    });
   });
   $('field-algo').addEventListener('change', (e) => {
     $('field-block_size').disabled = e.target.value !== 'blocked';
@@ -613,8 +521,7 @@ function setupForm() {
     runLabel.textContent = 'Running';
     runBtn.disabled = true;
     $('result-panel').hidden = true;
-    if (variant !== 'openmp') buildAnimation(variant); // the OpenMP explorer keeps its own state
-    stage.classList.add('is-running'); // after the rebuild, which resets the class list
+    stage.classList.add('is-running'); // the explorer keeps its own state through a Run
 
     try {
       const resp = await fetch(API_PATH[variant], {
@@ -632,10 +539,8 @@ function setupForm() {
       runLabel.textContent = 'Run';
       runBtn.disabled = false;
       stage.classList.remove('is-running');
-      stopPhaseCycle();
       return;
     }
-    stopPhaseCycle();
     stage.classList.remove('is-running');
     runLabel.textContent = 'Run';
     runBtn.disabled = false;

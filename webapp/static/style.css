@@ -192,7 +192,7 @@ h1 {
 .strip::before, .strip::after { content: ""; position: absolute; left: 0; right: 0; height: 18px; background: var(--hole) 0 0 / 34px 18px space no-repeat; }
 .strip::before { top: 6px; } .strip::after { bottom: 6px; }
 
-/* --- stage: shared bits for sequential / mpi / hybrid lane model --- */
+/* --- stage: the explorer's container; a sweep runs along its top while a real Run is in flight --- */
 #animation-stage { position: relative; display: flex; flex-direction: column; gap: 0.75rem; }
 #animation-stage.is-running::before {
   content: ""; position: absolute; left: 0; right: 0; top: -1.1rem; height: 2px; z-index: 2;
@@ -200,30 +200,6 @@ h1 {
   animation: leak-run 1.4s cubic-bezier(.22,1,.36,1) infinite;
 }
 @keyframes leak-run { from { background-position: -50% 0; } to { background-position: 150% 0; } }
-
-.root-row { display: flex; justify-content: center; }
-.root-box { border: 1px dashed var(--line-hi); border-radius: 6px; padding: 0.4rem 1rem; font: 500 0.8rem/1.2 var(--mono); color: var(--muted); }
-.arrow-row { display: flex; justify-content: space-around; min-height: 1.4rem; }
-.arrow { display: inline-flex; color: var(--sepia); opacity: 0.4; transition: opacity 0.25s ease, color 0.25s ease; }
-.is-running .arrow { color: var(--leak); }
-.arrow svg { display: block; }
-.stage.phase-scatter .arrow, .stage.phase-gather .arrow { opacity: 1; }
-.stage.phase-gather .arrow { transform: rotate(180deg); }
-
-.rank-row { display: flex; gap: 0.75rem; flex-wrap: wrap; justify-content: center; }
-.rank-box { flex: 1 1 auto; min-width: 10rem; padding: 0.7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--leader); transition: border-color 0.25s ease; }
-.stage.phase-compute .rank-box, .stage.always-compute .rank-box { border-color: color-mix(in srgb, var(--sepia) 45%, var(--line)); }
-.is-running.phase-compute .rank-box, .is-running.always-compute .rank-box { border-color: color-mix(in srgb, var(--leak) 60%, var(--line)); }
-.rank-label { font: 600 0.72rem/1.2 var(--label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.45rem; }
-.lane { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem; }
-.lane:last-child { margin-bottom: 0; }
-.lane-label { font: 500 0.7rem/1 var(--mono); color: var(--muted); width: 2.4rem; flex: none; }
-.cells { position: relative; display: flex; gap: 2px; flex: 1; }
-.cell { flex: 1; height: 1rem; background: var(--cell-bg); border-radius: 2px; }
-.scanner { position: absolute; top: 0; bottom: 0; width: calc(100% / 16); background: var(--sepia); border-radius: 2px; opacity: 0; }
-.is-running .scanner { background: var(--leak); }
-.stage.phase-compute .scanner, .stage.always-compute .scanner { opacity: 0.9; animation: sweep 1.1s linear infinite; }
-@keyframes sweep { 0% { left: 0; } 48%, 50% { left: calc(100% - 100% / 16); } 98%, 100% { left: 0; } }
 
 /* --- result: a frame that develops; the speedup is the takeaway --- */
 .dev { position: relative; overflow: hidden; padding: 1rem 1.25rem 1.1rem; }
@@ -310,6 +286,22 @@ tr.status-error td { color: var(--fogged); }
 .omp-cell.dim { opacity: 0.28; }
 .omp-cell.probe { box-shadow: inset 0 0 0 1.5px var(--leak); color: #f1ece4; }
 
+/* MPI / Hybrid: what each rank holds in its own memory (its rows of A and C, a copy of B) */
+.omp-ranks { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 0.6rem; margin-bottom: 0.75rem; }
+.omp-rank { padding: 0.55rem 0.7rem 0.7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--leader); }
+.omp-rank-head { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.45rem; font: 500 0.75rem/1.2 var(--mono); color: var(--muted); }
+.omp-rank-head b { font: 800 1.05rem/1 var(--display); letter-spacing: 0.06em; color: var(--tc, var(--emulsion)); }
+.omp-rank-b { margin-left: auto; padding: 0.2rem 0.45rem; border: 1px solid var(--line-hi); border-radius: 4px; font: 600 0.66rem/1 var(--label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink); white-space: nowrap; }
+.omp-rank-mats { display: grid; grid-template-columns: repeat(2, minmax(0, 12rem)); gap: 0.9rem; }
+.omp-rank-grid { display: grid; grid-template-columns: 1rem repeat(8, minmax(0, 1fr)); gap: 1px; }
+.omp-rank-grid .omp-tag { font: 800 0.85rem/1 var(--display); color: var(--faint); }
+.omp-rank-grid .omp-cell { font-size: 0.62rem; }
+.omp-rank-grid[data-rm="c"] .omp-cell { background: color-mix(in oklab, var(--tc) 7%, var(--cell-bg)); }
+.omp-rank-grid[data-rm="c"] .omp-cell.filled { background: color-mix(in oklab, var(--tc) 30%, var(--cell-bg)); color: #ece3d6; }
+/* hybrid worker labels (R0·T1) need a wider tag column and lane chip */
+body[data-variant="hybrid"] .omp-grid { grid-template-columns: 2.3rem repeat(8, minmax(0, 1fr)); }
+body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr 12rem; }
+
 .omp-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.9rem; }
 .omp-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem;
@@ -385,6 +377,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .omp-transport { position: sticky; bottom: 0; z-index: 5; background: var(--panel); padding: 0.6rem 0; margin-top: 0.5rem; border-top: 1px solid var(--line); }
   .omp-lane { grid-template-columns: 3rem 1fr; }
   .omp-lane .omp-track { grid-column: 1 / -1; }
+  .omp-ranks { grid-template-columns: minmax(0, 1fr); }
+  .omp-rank-head span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .omp-rank-mats { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; } /* side by side, C values no longer fit their cells */
+  body[data-variant="hybrid"] .omp-grid { grid-template-columns: 2rem repeat(8, minmax(0, 1fr)); }
+  body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 1fr; }
   .tab { min-width: 7rem; }
   .differ .strip { overflow-x: auto; }
   .differ-table { min-width: 36rem; }
