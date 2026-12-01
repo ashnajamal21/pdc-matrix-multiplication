@@ -8,6 +8,7 @@
 
   const M = 8;                // model matrices are M x M (8 divides by 1, 2, 4, 8)
   const STEP_SECONDS = 0.45;  // one cell-step at 1x: fixed, so fewer steps per worker visibly finish sooner
+  const MAC_SECONDS = 1.2;    // one multiply-add of chapter ② at 1x: slow enough to read the numbers
   const SPEEDS = [0.25, 0.5, 1, 2];
   let speed = 1;
   let raf = 0;
@@ -67,8 +68,23 @@
   function unmount() {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
-    if (mounted) mounted.onclick = null;
+    if (mounted) mounted.onclick = mounted.onkeydown = mounted.onkeyup = null;
     mounted = null;
+  }
+
+  // Chapter ② copy (kept apart from the phase/detail copy, which is worded per variant).
+  // p: { i, j, who, k, a, b, sum, total } — k = pair being multiplied now, -1 = not started, M = all done.
+  function cellText(p) {
+    const cell = `C[${p.i}][${p.j}]`;
+    if (p.k < 0) return { phase: '', hint: `Step forward to multiply the pairs one at a time.` };
+    if (p.k >= M) return { phase: '', hint: `② showed one cell; ③ computes every cell this way, all owners at once.` };
+    const last = p.k === M - 1;
+    return {
+      phase: `② Multiply one cell: ${p.who} computes ${cell}, one multiply-add per step. ` +
+        `k = ${p.k}: ${p.a} × ${p.b} = ${p.a * p.b}, running sum ${p.sum}` +
+        (last ? ` — ${cell} = ${p.total}, the value ${p.who} writes in ③.` : '.'),
+      hint: last ? `All ${M} products added: ${cell} is done.` : `Pair ${p.k + 1} of ${M}.`,
+    };
   }
 
   // cfg: { N, seed, algo, blockSize, owners: [row -> worker id] (length 8), labels: [worker label] }
@@ -97,11 +113,40 @@
     const realRows = modelRows.map((r) => ({ lo: Math.floor((r.lo * N) / M), hi: Math.floor(((r.hi + 1) * N) / M) - 1 }));
     selfCheck(A, B, C, owners, cells, realRows, N);
 
-    let s = 0;            // position: 0 = ① Split, k = k cell-steps done by every worker
+    // Running sums of one cell's dot product: sums[k] = Σ A[i][0..k]·B[0..k][j]. The math strip
+    // renders from this, so the check below covers what the viewer reads.
+    const sumsFor = (i, j) => {
+      let acc = 0;
+      return Array.from({ length: M }, (_, k) => (acc += A[i * M + k] * B[k * M + j]));
+    };
+    console.assert(C.every((v, x) => sumsFor(Math.floor(x / M), x % M)[M - 1] === v),
+      'matrix explorer: chapter ② running sum != C');
+
+    // The timeline is a list of chapters; global step g walks through them in order.
+    // ② local = pair k being multiplied; ③ local = cell-steps done - 1.
+    const segments = [
+      { ch: 1, steps: 1, sec: STEP_SECONDS },
+      { ch: 2, steps: M, sec: MAC_SECONDS },
+      { ch: 3, steps: L, sec: STEP_SECONDS },
+    ];
+    const TOTAL = segments.reduce((n, seg) => n + seg.steps, 0) - 1;
+    const locate = (step) => {
+      for (const seg of segments) {
+        if (step < seg.steps) return { ch: seg.ch, local: step, sec: seg.sec };
+        step -= seg.steps;
+      }
+      return null; // unreachable: step <= TOTAL
+    };
+    const CH2 = 1;        // global step of the first ② sub-step
+
+    let g = 0;            // global timeline step, 0..TOTAL
+    let s = 0;            // ③ cell-steps done by every worker (0 outside ③), derived from g
     let pos = 0;          // fractional playback position
     let playing = false;
     let last = 0;
     let focus = null;     // worker id or null
+    const firstOwn = cells[W > 1 ? 1 : 0][0];
+    let cellPick = { i: firstOwn.i, j: firstOwn.j }; // the cell chapter ② multiplies
 
     // Owner tags span each contiguous run of rows in the first grid column.
     const tags = () => {
@@ -118,7 +163,9 @@
       const r = Math.floor(x / M);
       const tc = m === 'b' ? '' : ` style="--tc:var(--t${owners[r]})"`;
       const v = m === 'a' ? A[x] : m === 'b' ? B[x] : '';
-      return `<span class="omp-cell" data-r="${r}" data-c="${x % M}"${tc}>${v}</span>`;
+      // C cells are one roving tab stop: arrows move, Enter picks the cell for chapter ②
+      const pickable = m === 'c' ? ` role="button" tabindex="-1" aria-label="C[${r}][${x % M}]"` : '';
+      return `<span class="omp-cell" data-r="${r}" data-c="${x % M}"${tc}${pickable}>${v}</span>`;
     }).join('');
 
     stage.className = 'stage omp';
@@ -140,12 +187,13 @@
           <div class="omp-grid" data-m="c">${tags()}${cellsHtml('c')}</div>
         </figure>
       </div>
+      <section class="omp-math" aria-label="Multiply one cell"></section>
       <div class="omp-transport">
         <button type="button" class="omp-btn" data-act="restart" aria-label="Restart">${ICON.restart}</button>
         <button type="button" class="omp-btn" data-act="back" aria-label="Step back">${ICON.back}</button>
         <button type="button" class="omp-btn omp-play" data-act="play" aria-label="Play"></button>
         <button type="button" class="omp-btn" data-act="forward" aria-label="Step forward">${ICON.forward}</button>
-        <input type="range" class="omp-scrub" min="0" max="${L}" value="0" step="1" aria-label="Cell-steps done by each thread">
+        <input type="range" class="omp-scrub" min="0" max="${TOTAL}" value="0" step="1" aria-label="Timeline step">
         <span class="omp-count"></span>
         <div class="omp-speed" role="group" aria-label="Playback speed">${SPEEDS
           .map((v) => `<button type="button" data-speed="${v}" aria-pressed="${v === speed}">${v}&times;</button>`)
@@ -171,6 +219,7 @@
     const lanes = [...lanesEl.children];
 
     const phaseEl = $('.omp-phase');
+    const mathEl = $('.omp-math');
     const detailEl = $('.omp-detail');
     const countEl = $('.omp-count');
     const scrub = $('.omp-scrub');
@@ -180,6 +229,13 @@
     const hotOf = (t) => (s >= 1 && s <= cells[t].length ? cells[t][s - 1] : null);
 
     function render() {
+      const { ch, local } = locate(g);
+      s = ch === 3 ? local + 1 : 0;
+      // role=status speaks on step and pause only, not on every step while playing
+      phaseEl.setAttribute('aria-live', playing ? 'off' : 'polite');
+      const kNow = ch === 2 ? local : -1;   // ②: row i of A and column j of B are read, pair k is live
+      const pi = cellPick.i * M + cellPick.j;
+      const sums = sumsFor(cellPick.i, cellPick.j);
       const filled = new Uint8Array(M * M);
       cells.forEach((list, t) => { for (let n = 0; n < Math.min(s, list.length); n++) filled[list[n].i * M + list[n].j] = 1; });
 
@@ -197,15 +253,18 @@
       for (let x = 0; x < M * M; x++) {
         const r = Math.floor(x / M);
         const c = x % M;
-        const dim = focus !== null && owners[r] !== focus;
-        el.a[x].classList.toggle('read', !!readRow[r]);
+        const dim = ch !== 2 && focus !== null && owners[r] !== focus; // ② is about one cell, never dimmed
+        const here = ch === 2 && x === pi;
+        el.a[x].classList.toggle('read', ch === 2 ? r === cellPick.i : !!readRow[r]);
+        el.a[x].classList.toggle('k-now', ch === 2 && r === cellPick.i && c === kNow);
         el.a[x].classList.toggle('dim', dim);
-        el.b[x].classList.toggle('read', !!readCol[c]);
+        el.b[x].classList.toggle('read', ch === 2 ? c === cellPick.j : !!readCol[c]);
+        el.b[x].classList.toggle('k-now', ch === 2 && c === cellPick.j && r === kNow);
         const cc = el.c[x];
-        cc.classList.toggle('filled', !!filled[x]);
-        cc.classList.toggle('hot-c', !!hotC[x]);
+        cc.classList.toggle('filled', !!filled[x] || (here && kNow === M - 1));
+        cc.classList.toggle('hot-c', !!hotC[x] || here);
         cc.classList.toggle('dim', dim);
-        cc.textContent = filled[x] ? C[x] : '';
+        cc.textContent = filled[x] ? C[x] : here ? sums[kNow] : '';
       }
 
       lanes.forEach((ln, t) => {
@@ -233,12 +292,43 @@
           ? 'Join: every thread reached the implicit barrier at the end of the parallel region — C is complete.'
           : `③ All at once (ideal model): every thread computes one of its own cells per step, all at the same time.`;
 
-      countEl.innerHTML = `<b>${s}</b> / ${L} steps`;
-      scrub.value = s;
+      countEl.innerHTML = `<b>${g}</b> / ${TOTAL} steps`;
+      scrub.value = g;
       stage.classList.toggle('playing', playing);
       playBtn.innerHTML = playing ? ICON.pause : ICON.play;
       playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+
+      // Chapter ②: its own phase line (overrides the one above) and the math strip.
+      const kShown = ch === 1 ? -1 : ch === 2 ? kNow : M;
+      const owner = owners[cellPick.i];
+      const ct = cellText({ ...cellPick, who: labels[owner], k: kShown, a: A[cellPick.i * M + kNow], b: B[kNow * M + cellPick.j], sum: sums[kNow], total: C[pi] });
+      if (ch === 2) phaseEl.textContent = ct.phase;
+      renderMath(kShown, sums, owner, ct.hint);
       renderDetail();
+    }
+
+    // Chapter ② math strip, real text: row i of A over column j of B aligned by k, the products
+    // and the running sum up to pair k (-1 = none yet, M = all done, nothing live).
+    function renderMath(k, sums, owner, hint) {
+      const { i, j } = cellPick;
+      const cols = (fn) => Array.from({ length: M }, (_, n) => fn(n)).join('');
+      const cls = (n) => (n === k ? ' class="now"' : n > k ? ' class="wait"' : '');
+      const terms = Array.from({ length: Math.min(k + 1, M) }, (_, n) => `${A[i * M + n]}&middot;${B[n * M + j]}`);
+      const expr = k < 0 ? '= &hellip;' : `= ${terms.join(' + ')}${k >= M - 1 ? ` = <b>${C[i * M + j]}</b>` : ' + &hellip;'}`;
+      mathEl.style.setProperty('--tc', `var(--t${owner})`);
+      mathEl.innerHTML = `
+        <p class="omp-math-head"><span class="omp-chip"><i></i>${labels[owner]}</span>
+          <span class="omp-math-f"><b>C[${i}][${j}]</b> = &Sigma;<sub>k</sub> A[${i}][k] &middot; B[k][${j}]</span>
+          <span class="omp-math-hint">${hint}</span></p>
+        <div class="omp-math-scroll"><table>
+          <thead><tr><th scope="col">k</th>${cols((n) => `<th scope="col">${n}</th>`)}</tr></thead>
+          <tbody>
+            <tr class="pair a"><th scope="row">A[${i}][k]</th>${cols((n) => `<td${cls(n)}>${A[i * M + n]}</td>`)}</tr>
+            <tr class="pair"><th scope="row">B[k][${j}]</th>${cols((n) => `<td${cls(n)}>${B[n * M + j]}</td>`)}</tr>
+            <tr><th scope="row">product</th>${cols((n) => `<td${cls(n)}>${n <= k ? A[i * M + n] * B[n * M + j] : ''}</td>`)}</tr>
+            <tr class="sum"><th scope="row">running sum</th>${cols((n) => `<td${cls(n)}>${n <= k ? sums[n] : ''}</td>`)}</tr>
+          </tbody></table></div>
+        <p class="omp-math-expr"><b>C[${i}][${j}]</b> ${expr}</p>`;
     }
 
     function renderDetail() {
@@ -264,30 +354,38 @@
     }
 
     function setStep(v) {
-      s = Math.max(0, Math.min(L, v));
-      pos = s;
+      g = Math.max(0, Math.min(TOTAL, v));
+      pos = g;
       render();
     }
 
     function pause() {
+      const was = playing;
       playing = false;
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       render();
+      // The text is usually unchanged from the last played step; re-set it a tick later so the
+      // status region announces where playback stopped (a following setStep refills it first).
+      if (was) {
+        const txt = phaseEl.textContent;
+        phaseEl.textContent = '';
+        setTimeout(() => { if (!playing && !phaseEl.textContent) phaseEl.textContent = txt; }, 60);
+      }
     }
 
     function frame(ts) {
       if (!playing) return;
-      pos = Math.min(L, pos + ((ts - last) / 1000) * (speed / STEP_SECONDS));
+      pos = Math.min(TOTAL, pos + ((ts - last) / 1000) * (speed / locate(g).sec));
       last = ts;
       const next = Math.floor(pos);
-      if (next !== s) { s = next; render(); }
-      if (pos >= L) pause();
+      if (next !== g) { g = next; render(); }
+      if (pos >= TOTAL) pause();
       else raf = requestAnimationFrame(frame);
     }
 
     function play() {
-      if (s >= L) setStep(0);
+      if (g >= TOTAL) setStep(0);
       playing = true;
       last = performance.now();
       raf = requestAnimationFrame(frame);
@@ -300,9 +398,11 @@
       if (act) {
         const a = act.dataset.act;
         if (a === 'play') { if (playing) pause(); else play(); }
-        else { pause(); setStep(a === 'restart' ? 0 : s + (a === 'forward' ? 1 : -1)); }
+        else { pause(); setStep(a === 'restart' ? 0 : g + (a === 'forward' ? 1 : -1)); }
         return;
       }
+      const cCell = e.target.closest('.omp-grid[data-m="c"] .omp-cell');
+      if (cCell) { pickCell(cCell); return; }
       const sp = e.target.closest('[data-speed]');
       if (sp) {
         speed = Number(sp.dataset.speed);
@@ -310,13 +410,57 @@
         return;
       }
       const lane = e.target.closest('.omp-lane');
-      const cell = e.target.closest('.omp-grid[data-m="a"] .omp-cell, .omp-grid[data-m="c"] .omp-cell');
+      const cell = e.target.closest('.omp-grid[data-m="a"] .omp-cell');
       const pick = lane ? Number(lane.dataset.t) : cell ? owners[Number(cell.dataset.r)] : null;
       if (pick !== null) {
         focus = focus === pick ? null : pick;
         render();
       }
     };
+
+    // Roving tab stop on C: only one cell is in the tab order at a time.
+    let roving = el.c[cellPick.i * M + cellPick.j];
+    roving.tabIndex = 0;
+    const rove = (cell) => { roving.tabIndex = -1; roving = cell; cell.tabIndex = 0; };
+
+    // Pick a cell of C: jump to the start of chapter ② for it.
+    function pickCell(cell) {
+      cellPick = { i: Number(cell.dataset.r), j: Number(cell.dataset.c) };
+      rove(cell);
+      pause();
+      setStep(CH2);
+    }
+
+    // onkeydown/onkeyup (not addEventListener), like onclick: the stage outlives each mount.
+    stage.onkeydown = (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const cCell = e.target.closest('.omp-grid[data-m="c"] .omp-cell');
+      if (cCell) {
+        // Space on the already-picked cell (focus stays there after a click) plays instead of re-picking
+        const picked = Number(cCell.dataset.r) === cellPick.i && Number(cCell.dataset.c) === cellPick.j;
+        if (e.key === 'Enter' || (e.key === ' ' && !picked)) { e.preventDefault(); pickCell(cCell); return; }
+        const r = Number(cCell.dataset.r);
+        const c = Number(cCell.dataset.c);
+        const to = { ArrowLeft: [r, c - 1], ArrowRight: [r, c + 1], ArrowUp: [r - 1, c], ArrowDown: [r + 1, c] }[e.key];
+        if (to) {
+          e.preventDefault();
+          if (to.every((v) => v >= 0 && v < M)) { rove(el.c[to[0] * M + to[1]]); roving.focus(); }
+          return;
+        }
+      }
+      if (e.key === 'Escape') { e.preventDefault(); playBtn.focus(); return; }
+      if (e.key === ' ') {
+        if (e.target === playBtn) return; // its own click already toggles
+        e.preventDefault();
+        if (playing) pause(); else play();
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target !== scrub) { // the range steps itself
+        e.preventDefault();
+        pause();
+        setStep(g + (e.key === 'ArrowRight' ? 1 : -1));
+      }
+    };
+    // Space activates a focused button on keyup; stop that so Space only plays/pauses.
+    stage.onkeyup = (e) => { if (e.key === ' ' && e.target !== playBtn && e.target.closest('button')) e.preventDefault(); };
 
     scrub.addEventListener('input', () => setStep(Number(scrub.value)));
 
