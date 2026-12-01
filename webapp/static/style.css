@@ -309,8 +309,12 @@ body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr
   transition: border-color 0.2s ease;
 }
 .omp-btn:hover { border-color: #5a6066; }
-.omp-btn.omp-play { width: 3.2rem; border: 0; color: #1b0d03; background: linear-gradient(95deg, var(--leak-deep), var(--leak) 70%, #ffb472); }
-.omp-scrub { flex: 1 1 8rem; min-width: 8rem; accent-color: var(--leak); }
+/* Play is the explorer's primary but not Run: sepia while paused, Light Leak only while it plays */
+.omp-btn.omp-play { width: 3.2rem; border-color: var(--sepia); color: var(--sepia); }
+.omp-btn.omp-play:hover { background: color-mix(in srgb, var(--sepia) 14%, var(--leader)); }
+.stage.playing .omp-btn.omp-play { border-color: transparent; color: #1b0d03; background: linear-gradient(95deg, var(--leak-deep), var(--leak) 70%, #ffb472); }
+.omp-scrub { flex: 1 1 8rem; min-width: 8rem; accent-color: var(--sepia); }
+.stage.playing .omp-scrub { accent-color: var(--leak); }
 .omp-count { display: inline-flex; align-items: baseline; gap: 0.4rem; min-width: 6.5rem; font: 500 0.8rem/1 var(--mono); color: var(--muted); }
 .omp-count b { font: 400 1.9rem/1 var(--pencil); color: var(--emulsion); }
 .omp-speed { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
@@ -319,8 +323,9 @@ body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr
 
 .omp-phase { margin: 0.8rem 0 0; font: 500 0.9rem/1.4 var(--body); color: var(--ink); min-height: 1.4em; }
 
-/* Chapter ②: one cell's dot product. The current pair is the live element (Light Leak ring). */
-.omp-cell.k-now { box-shadow: inset 0 0 0 2px var(--leak); color: #f1ece4; }
+/* Chapter ②: one cell's dot product. The current pair gets the hot-cell ring; Light Leak only while playing. */
+.omp-cell.k-now { box-shadow: inset 0 0 0 2px #f1ece4; color: #f1ece4; }
+.stage.playing .omp-cell.k-now { box-shadow: inset 0 0 0 2px var(--leak); }
 .omp-grid[data-m="c"] .omp-cell { cursor: pointer; }
 .omp-cell:focus-visible { outline: 2px solid var(--leak); outline-offset: 1px; }
 .omp-math { margin-top: 0.9rem; padding: 0.8rem 1rem 0.9rem; background: var(--leader); border: 1px solid var(--line); border-radius: 6px; }
@@ -335,7 +340,8 @@ body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr
 .omp-math th[scope="row"] { width: 1%; text-align: right; padding-right: 0.6rem; }
 .omp-math td { min-width: 2.6rem; height: 2rem; text-align: center; border-radius: 2px; background: var(--cell-bg); color: var(--ink); transition: box-shadow 0.18s ease, color 0.18s ease; }
 .omp-math tr.a td { background: color-mix(in oklab, var(--tc) 14%, var(--cell-bg)); }
-.omp-math tr.pair td.now { box-shadow: inset 0 0 0 2px var(--leak); }
+.omp-math tr.pair td.now { box-shadow: inset 0 0 0 2px #f1ece4; }
+.stage.playing .omp-math tr.pair td.now { box-shadow: inset 0 0 0 2px var(--leak); }
 .omp-math td.now { color: #f1ece4; }
 .omp-math tr.sum td { color: var(--emulsion); }
 .omp-math tr.sum td.now { color: #f1ece4; }
@@ -398,7 +404,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .omp-mat { flex: 0 0 86%; scroll-snap-align: center; padding: 0.5rem; }
   .omp-grid { grid-template-columns: 1.2rem repeat(8, minmax(0, 1fr)); gap: 1px; }
   .omp-cell { font-size: 0.7rem; }
-  .omp-transport { position: sticky; bottom: 0; z-index: 5; background: var(--panel); padding: 0.6rem 0; margin-top: 0.5rem; border-top: 1px solid var(--line); }
+  /* pinned transport, kept to two slim rows (scrub + count, then buttons + speed) so it hides as little
+     of the stage as possible; it bleeds into the reel padding (1.25rem) to win the width for row two */
+  .omp-transport { position: sticky; bottom: 0; z-index: 5; background: var(--panel); gap: 0.35rem; padding: 0.45rem 0.5rem 0.5rem; margin: 0.5rem -1.25rem 0; border-top: 1px solid var(--line); }
+  html { scroll-padding-bottom: 6rem; } /* keyboard focus (roving C cells) lands clear of the pinned transport */
+  .omp-btn { width: 2.25rem; height: 2.25rem; }
+  .omp-btn.omp-play { width: 2.75rem; }
+  .omp-count { order: -2; flex: none; min-width: 5.5rem; white-space: nowrap; }
+  .omp-count b { font-size: 1.5rem; }
+  .omp-scrub { order: -1; flex: 1 1 calc(100% - 8rem); min-width: 0; } /* basis leaves too little room for a button, so the buttons start row two */
+  .omp-speed { flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-width: none; } /* fills the rest of row two; scrolls if it ever overflows */
+  .omp-speed button { flex: 1 0 auto; padding: 0.5rem 0.35rem; }
   .omp-lane { grid-template-columns: 3rem 1fr; }
   .omp-lane .omp-track { grid-column: 1 / -1; }
   .omp-ranks { grid-template-columns: minmax(0, 1fr); }
@@ -411,6 +427,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .differ-table { min-width: 36rem; }
 }
 @media (max-width: 1360px) { .edge-rail { display: none; } }
+/* Reduced motion: nothing moves on its own and nothing tweens. Every state change (tints, rings, the
+   leak, track widths) still shows, it just switches in one frame; explorer playback, which only the
+   viewer can start, advances in whole steps. The running sweep becomes a steady line. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  #animation-stage.is-running::before { background-size: 100% 100%; }
 }

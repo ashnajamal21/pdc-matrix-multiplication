@@ -18,7 +18,8 @@ function chartColors() {
   if (!chartPalette) {
     const css = getComputedStyle(document.documentElement);
     const tok = (name) => css.getPropertyValue(name).trim();
-    chartPalette = { text: tok('--muted'), axis: tok('--line-hi'), grid: tok('--grid'), ideal: tok('--faint'), live: tok('--leak') };
+    // latest-run ring stays on the chart at rest, so it is ink, not Light Leak
+    chartPalette = { text: tok('--muted'), axis: tok('--line-hi'), grid: tok('--grid'), ideal: tok('--faint'), latest: tok('--ink') };
     Object.entries(VARIANT_TOKEN).forEach(([variant, name]) => { chartPalette[variant] = tok(name); });
   }
   return chartPalette;
@@ -328,7 +329,9 @@ function drawChart() {
 
   const dpr = window.devicePixelRatio || 1;
   const cssW = canvas.clientWidth || 760;
-  const cssH = Math.round(Math.min(340, cssW * 0.34));
+  // phones: taller plot, no right gutter, no series labels (the legend names the markers)
+  const narrow = cssW < 520;
+  const cssH = Math.round(narrow ? cssW * 0.66 : Math.min(340, cssW * 0.34));
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
   const ctx = canvas.getContext('2d');
@@ -339,7 +342,7 @@ function drawChart() {
   ctx.font = '12px "Chivo Mono", monospace';
   const col = chartColors();
 
-  const pad = { left: 52, right: 96, top: 30, bottom: 34 };
+  const pad = { left: narrow ? 40 : 52, right: narrow ? 14 : 96, top: 30, bottom: 34 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
   const xs = [1, 2, 4, 8];
@@ -350,7 +353,9 @@ function drawChart() {
 
   ctx.fillStyle = col.text;
   ctx.textAlign = 'left';
-  ctx.fillText(`Speedup vs workers at N=${data.N} (\u00d7 sequential, ${data.base.time_total.toFixed(4)} s)`, pad.left, 14);
+  ctx.fillText(narrow
+    ? `Speedup vs workers, N=${data.N}`
+    : `Speedup vs workers at N=${data.N} (\u00d7 sequential, ${data.base.time_total.toFixed(4)} s)`, pad.left, 14);
 
   ctx.textAlign = 'right';
   for (let v = 0; v <= ymax; v += ymax > 8 ? 2 : 1) {
@@ -380,9 +385,11 @@ function drawChart() {
   }
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.textAlign = 'left';
+  const iw = Math.min(8, ymax); // where the ideal line ends
   ctx.fillStyle = col.ideal;
-  ctx.fillText('ideal', w - pad.right + 10, py(Math.min(8, ymax)) + 4);
+  ctx.textAlign = narrow ? 'right' : 'left';
+  if (narrow) ctx.fillText('ideal', px(iw) - 6, py(iw) + 14); // inside the plot, under the line's end
+  else ctx.fillText('ideal', w - pad.right + 10, py(iw) + 4);
 
   Object.entries(data.series).forEach(([variant, pts]) => {
     const keys = Object.keys(pts).map(Number).sort((a, b) => a - b);
@@ -394,6 +401,7 @@ function drawChart() {
     keys.forEach((wk, i) => { const X = px(wk) + dx; const Y = py(pts[wk]); if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); });
     ctx.stroke();
     keys.forEach((wk) => drawMarker(ctx, VARIANT_MARKER[variant], px(wk) + dx, py(pts[wk]), 4.5));
+    if (narrow) return;
     const lastK = keys[keys.length - 1];
     ctx.textAlign = 'left';
     ctx.fillStyle = col[variant];
@@ -401,13 +409,13 @@ function drawChart() {
   });
   ctx.lineWidth = 1;
 
-  // the run you just made is live: ring it in leak orange
+  // ring the run you just made
   const l = data.last;
-  const live = data.series[l.variant] && data.series[l.variant][l.workers];
-  if (l.N === data.N && live !== undefined) {
-    ctx.strokeStyle = col.live;
+  const latest = data.series[l.variant] && data.series[l.variant][l.workers];
+  if (l.N === data.N && latest !== undefined) {
+    ctx.strokeStyle = col.latest;
     ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(px(l.workers) + DODGE[l.variant], py(live), 9, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px(l.workers) + DODGE[l.variant], py(latest), 9, 0, Math.PI * 2); ctx.stroke();
     ctx.lineWidth = 1;
   }
   ctx.textAlign = 'left';
