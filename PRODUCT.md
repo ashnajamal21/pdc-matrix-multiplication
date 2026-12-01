@@ -28,7 +28,7 @@ Runs locally (Flask on 127.0.0.1:5000, binaries built in WSL2 Ubuntu). Benchmark
 
 ## Capabilities and Constraints
 
-Endpoints `/api/sequential`, `/api/openmp`, `/api/mpi`, `/api/hybrid`; page at `/demo`. Frontend must keep calling those endpoints unchanged. History and chart are client-side and in-memory. The thread explorer is currently built for OpenMP only; MPI and Hybrid animations are the older lane model.
+Endpoints `/api/sequential`, `/api/openmp`, `/api/mpi`, `/api/hybrid`; page at `/demo`. Frontend must keep calling those endpoints unchanged. History and chart are client-side and in-memory. All four variants use the same execution explorer (`matrix_explorer.js`): seeded 8×8 digits, chapters ① Split, ② one cell's dot product, ③ all workers at once, ④ Join (MPI/Hybrid: Scatterv / Bcast / Gatherv with per-rank memory boxes), naive or blocked kernel as chosen in the form; it self-checks C = A·B. `scripts/test_explorer_models.js` still checks the row-split formulas in `explorer_models.js` against the C sources in Node.
 
 ## Brand Commitments
 

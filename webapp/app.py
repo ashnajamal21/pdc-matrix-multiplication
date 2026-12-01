@@ -326,17 +326,30 @@ def run_mpi():
             variant="mpi_only",
         )
 
-    # mpi_only.c has no algo/block_size concept at all -- confirmed from
-    # source, it is naive-only by design. Report that truthfully instead
-    # of inventing a capability the binary doesn't have.
-    params = {"N": n_value, "seed": seed_value, "processes": processes_value,
-              "algo": "naive", "block_size": None}
+    # mpi_only.c takes the same algo/block_size as sequential.c (same
+    # argument positions, same default: naive), so the kernel can be matched
+    # to whichever variant it is compared against.
+    algo_value = body.get("algo", "naive")
+    if not isinstance(algo_value, str) or algo_value not in VALID_ALGOS:
+        return error_response(f"algo must be one of {sorted(VALID_ALGOS)}, got {algo_value!r}",
+                               variant="mpi_only")
 
-    # Exact command the existing scripts already use:
-    # mpirun -n <P> <mpi_only> <N> <seed> <dump_file>. dump_file is always
-    # "" (skip) -- never exposed to the caller, by design.
+    block_size_value = None
+    if algo_value == "blocked":
+        block_size_value, bs_error = parse_validated_int(
+            body.get("block_size", 32), "block_size", MIN_BLOCK_SIZE, MAX_BLOCK_SIZE)
+        if bs_error:
+            return error_response(bs_error, variant="mpi_only")
+
+    params = {"N": n_value, "seed": seed_value, "processes": processes_value,
+              "algo": algo_value, "block_size": block_size_value}
+
+    # Exact argv: mpirun -n <P> <mpi_only> <N> <seed> <dump_file> <algo> [<block_size>].
+    # dump_file is always "" (skip) -- never exposed to the caller, by design.
     args = [str(MPIRUN_PATH), "-n", str(processes_value), str(MPI_BINARY),
-            str(n_value), str(seed_value), ""]
+            str(n_value), str(seed_value), "", algo_value]
+    if algo_value == "blocked":
+        args.append(str(block_size_value))
 
     if not execution_lock.acquire(blocking=False):
         return error_response(
@@ -437,22 +450,32 @@ def run_hybrid():
             variant="hybrid",
         )
 
-    # hybrid.c has no algo concept at all -- confirmed from source, it is
-    # always blocked by design. block_size is real and accepted.
-    block_size_value, bs_error = parse_validated_int(
-        body.get("block_size", 32), "block_size", MIN_BLOCK_SIZE, MAX_BLOCK_SIZE)
-    if bs_error:
-        return error_response(bs_error, variant="hybrid")
+    # hybrid.c defaults to the blocked kernel (its original behaviour) and
+    # also accepts algo=naive, so callers that omit algo get exactly what
+    # they got before.
+    algo_value = body.get("algo", "blocked")
+    if not isinstance(algo_value, str) or algo_value not in VALID_ALGOS:
+        return error_response(f"algo must be one of {sorted(VALID_ALGOS)}, got {algo_value!r}",
+                               variant="hybrid")
+
+    block_size_value = None
+    if algo_value == "blocked":
+        block_size_value, bs_error = parse_validated_int(
+            body.get("block_size", 32), "block_size", MIN_BLOCK_SIZE, MAX_BLOCK_SIZE)
+        if bs_error:
+            return error_response(bs_error, variant="hybrid")
 
     params = {"N": n_value, "seed": seed_value, "processes": processes_value,
-              "threads": threads_value, "algo": "blocked", "block_size": block_size_value}
+              "threads": threads_value, "algo": algo_value, "block_size": block_size_value}
 
-    # Exact argv the existing scripts already use:
-    # mpirun -n <P> <hybrid> <N> <seed> <num_threads> <block_size> <dump_file>.
-    # Note block_size comes BEFORE dump_file here, unlike sequential/openmp.
+    # Exact argv:
+    # mpirun -n <P> <hybrid> <N> <seed> <num_threads> <block_size> <dump_file> <algo>.
+    # Note block_size comes BEFORE dump_file here, unlike sequential/openmp;
+    # it is ignored by the binary when algo=naive (32 is passed as a filler).
     # dump_file is always "" (skip) -- never exposed to the caller, by design.
     args = [str(MPIRUN_PATH), "-n", str(processes_value), str(HYBRID_BINARY),
-            str(n_value), str(seed_value), str(threads_value), str(block_size_value), ""]
+            str(n_value), str(seed_value), str(threads_value),
+            str(block_size_value if block_size_value is not None else 32), "", algo_value]
 
     if not execution_lock.acquire(blocking=False):
         return error_response(

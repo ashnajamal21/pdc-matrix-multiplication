@@ -42,13 +42,13 @@
         </select>
       </label>
       <label>seed <input type="number" id="field-seed" value="42"></label>
-      <label class="variant-only" data-for="sequential openmp">algo
+      <label>algo
         <select id="field-algo">
           <option value="naive">naive</option>
           <option value="blocked" selected>blocked</option>
         </select>
       </label>
-      <label class="variant-only" data-for="sequential openmp">block_size
+      <label>block_size
         <select id="field-block_size">
           <option>16</option><option selected>32</option><option>64</option><option>128</option>
         </select>
@@ -71,11 +71,6 @@
           <option value="2,1">P=2, T=1</option>
           <option value="2,2" selected>P=2, T=2</option>
           <option value="2,4">P=2, T=4</option>
-        </select>
-      </label>
-      <label class="variant-only" data-for="hybrid">block_size
-        <select id="field-block_size_hybrid">
-          <option>16</option><option selected>32</option><option>64</option><option>128</option>
         </select>
       </label>
       <div class="slate-go">
@@ -104,7 +99,7 @@
           <tr><th scope="row">Workers</th><td data-variant="sequential">1 thread</td><td data-variant="openmp">T threads (1, 2, 4, 8)</td><td data-variant="mpi">P processes (1, 2, 4, 8)</td><td data-variant="hybrid">P ranks &times; T threads</td></tr>
           <tr><th scope="row">Memory</th><td data-variant="sequential">One address space</td><td data-variant="openmp">Shared by all threads</td><td data-variant="mpi">Separate per rank</td><td data-variant="hybrid">Shared inside a rank, separate between ranks</td></tr>
           <tr><th scope="row">Data movement</th><td data-variant="sequential">None</td><td data-variant="openmp">None, rows are split in place</td><td data-variant="mpi">Scatter rows of A, broadcast B, gather C</td><td data-variant="hybrid">As MPI, between ranks only</td></tr>
-          <tr><th scope="row">Kernel</th><td data-variant="sequential">naive or blocked</td><td data-variant="openmp">naive or blocked</td><td data-variant="mpi">naive only</td><td data-variant="hybrid">blocked only</td></tr>
+          <tr><th scope="row">Kernel</th><td data-variant="sequential">naive or blocked</td><td data-variant="openmp">naive or blocked</td><td data-variant="mpi">naive or blocked</td><td data-variant="hybrid">naive or blocked</td></tr>
         </tbody>
       </table>
     </div>

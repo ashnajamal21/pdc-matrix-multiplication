@@ -257,7 +257,8 @@ tr.status-error td { color: var(--fogged); }
 .log > .hint { display: block; margin: 0.9rem 0 0; max-width: 72ch; }
 
 /* =========================================================
-   OpenMP thread explorer
+   Execution explorer (all four variants; omp-* names kept
+   from the original OpenMP-only explorer)
    ========================================================= */
 .omp-mats { position: relative; display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 0.75rem; align-items: start; padding: 32px 14px; background: #101216; border-radius: 6px; }
 .omp-mats::before, .omp-mats::after { content: ""; position: absolute; left: 0; right: 0; height: 18px; background: var(--hole) 0 0 / 34px 18px space no-repeat; }
@@ -387,12 +388,13 @@ body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr
 }
 .stage.playing .omp-lane:not(.done) .omp-track i::after { content: ""; position: absolute; right: -2px; top: -4px; bottom: -4px; width: 14px; background: radial-gradient(circle at 70% 50%, var(--leak), transparent 70%); }
 
-.omp-detail { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.55; color: var(--muted); max-width: 72ch; }
-.omp-detail p { margin: 0 0 0.55rem; }
+.omp-detail { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.55; color: var(--muted); }
+.omp-detail p { margin: 0 0 0.55rem; max-width: 72ch; }
 .omp-detail b { color: var(--ink); font-weight: 600; }
 .omp-formula { white-space: nowrap; font: 500 0.88rem/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
 .omp-detail pre { margin: 0.55rem 0; padding: 0.7rem 0.9rem; overflow-x: auto; background: var(--leader); border: 1px solid var(--line); border-radius: 5px; font: 400 0.8rem/1.6 var(--mono); color: var(--ink); }
 .omp-foot { margin: 0.9rem 0 0; font-size: 0.8rem; color: var(--muted); max-width: 72ch; line-height: 1.5; }
+.omp-phase code, .omp-detail code { font: 400 0.85em/1 var(--mono); color: var(--ink); }
 
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--leak); outline-offset: 2px; }
 

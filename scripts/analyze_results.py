@@ -8,10 +8,16 @@ given facts):
     not the weaker naive baseline. Measuring speedup against the best
     known serial algorithm is the standard, honest convention (a naive
     baseline would inflate every parallel variant's apparent speedup).
-  - Each parallel variant's "headline" series uses its best algorithm:
-    openmp_only -> blocked, hybrid -> blocked (its only option),
-    mpi_only -> naive (its only option, by project design -- Stage 4/5
-    never added a blocked kernel to mpi_only.c).
+  - Kernel parity: every variant now runs both kernels (the naive i-k-j
+    loop and the shared multiply_blocked). The headline series all use the
+    blocked kernel (BS=32) and are compared against sequential-blocked, so
+    each speedup reflects the parallelisation alone, not a faster loop.
+    speedup_naive_vs_workers.png repeats the comparison with every variant
+    on the naive kernel against sequential-naive. (Before the parity fix,
+    mpi_only was naive-only and hybrid blocked-only, which folded the
+    kernel difference into the MPI-vs-hybrid comparison; the mpi_only and
+    hybrid rows were re-measured for both kernels in one session by
+    scripts/run_benchmarks_mpi_hybrid.sh.)
   - P_total (the strong-scaling worker count): sequential=1,
     openmp_only=threads, mpi_only=processes, hybrid=processes*threads.
   - This is strong scaling only (fixed N, increasing workers), per the
@@ -71,7 +77,7 @@ def pick(variant, algo_is_blocked, N=None, P_total=None):
     return sub.sort_values("N" if N is None else "P_total")
 
 # Headline algorithm per variant, per the methodology note above.
-HEADLINE_BLOCKED = {"sequential": True, "openmp_only": True, "mpi_only": False, "hybrid": True}
+HEADLINE_BLOCKED = {"sequential": True, "openmp_only": True, "mpi_only": True, "hybrid": True}
 
 sizes = sorted(df["N"].unique())
 MAX_N = max(sizes)  # 4096 -- used for the fixed-N scaling plots
@@ -101,11 +107,11 @@ ax.errorbar(omp["N"], omp["median"], yerr=omp["stddev"],
             color=COLOR["openmp_only"], linestyle="-", marker="s", markersize=6,
             linewidth=2, label="openmp_only (blocked, 8 threads)")
 
-mpi = pick("mpi_only", False, P_total=8)
+mpi = pick("mpi_only", True, P_total=8)
 mpi = mpi.sort_values("N")
 ax.errorbar(mpi["N"], mpi["median"], yerr=mpi["stddev"],
             color=COLOR["mpi_only"], linestyle="-", marker="^", markersize=6,
-            linewidth=2, label="mpi_only (naive, 8 processes)")
+            linewidth=2, label="mpi_only (blocked, 8 processes)")
 
 hyb = pick("hybrid", True, P_total=8)
 hyb = hyb.sort_values("N")
@@ -149,7 +155,7 @@ ax.plot(ideal_x, ideal_x, color=IDEAL_COLOR, linestyle="--", linewidth=1.5,
 
 ax.set_xlabel("Workers (P_total = processes x threads)")
 ax.set_ylabel(f"Speedup vs sequential-blocked at N={MAX_N}")
-ax.set_title(f"Speedup vs workers at N={MAX_N} (strong scaling)")
+ax.set_title(f"Speedup vs workers at N={MAX_N}, all blocked BS=32 (strong scaling)")
 ax.grid(True, linestyle="-", linewidth=0.5, color="#e1e0d9")
 ax.set_axisbelow(True)
 for spine in ("top", "right"):
@@ -157,6 +163,39 @@ for spine in ("top", "right"):
 ax.legend(frameon=False, fontsize=9)
 fig.tight_layout()
 fig.savefig(PLOTDIR / "speedup_vs_workers.png", dpi=150)
+plt.close(fig)
+
+# ---------------------------------------------------------------------
+# Plot 2b: the same strong-scaling speedup with every variant on the naive
+# kernel, against sequential-naive -- same-kernel comparison for the loop
+# that does not use the cache-blocked tiles.
+# ---------------------------------------------------------------------
+seq_naive_baseline = pick("sequential", False).set_index("N")["median"]
+fig, ax = plt.subplots(figsize=(7, 5))
+max_workers = 1
+for variant, marker in [("openmp_only", "s"), ("mpi_only", "^"), ("hybrid", "D")]:
+    sub = pick(variant, False, N=MAX_N).sort_values("P_total")
+    if sub.empty:
+        continue
+    speedup = seq_naive_baseline[MAX_N] / sub["median"]
+    speedup_err = speedup * (sub["stddev"] / sub["median"])
+    ax.errorbar(sub["P_total"], speedup, yerr=speedup_err,
+                color=COLOR[variant], linestyle="-", marker=marker, markersize=7,
+                linewidth=2, label=variant)
+    max_workers = max(max_workers, sub["P_total"].max())
+ideal_x = np.array([1, max_workers])
+ax.plot(ideal_x, ideal_x, color=IDEAL_COLOR, linestyle="--", linewidth=1.5,
+        label="ideal (linear)")
+ax.set_xlabel("Workers (P_total = processes x threads)")
+ax.set_ylabel(f"Speedup vs sequential-naive at N={MAX_N}")
+ax.set_title(f"Speedup vs workers at N={MAX_N}, all naive (strong scaling)")
+ax.grid(True, linestyle="-", linewidth=0.5, color="#e1e0d9")
+ax.set_axisbelow(True)
+for spine in ("top", "right"):
+    ax.spines[spine].set_visible(False)
+ax.legend(frameon=False, fontsize=9)
+fig.tight_layout()
+fig.savefig(PLOTDIR / "speedup_naive_vs_workers.png", dpi=150)
 plt.close(fig)
 
 # ---------------------------------------------------------------------
@@ -179,7 +218,7 @@ for variant, marker in [("openmp_only", "s"), ("mpi_only", "^"), ("hybrid", "D")
 ax.axhline(1.0, color=IDEAL_COLOR, linestyle="--", linewidth=1.5, label="ideal (1.0)")
 ax.set_xlabel("Workers (P_total = processes x threads)")
 ax.set_ylabel(f"Efficiency vs sequential-blocked at N={MAX_N}")
-ax.set_title(f"Efficiency vs workers at N={MAX_N} (strong scaling)")
+ax.set_title(f"Efficiency vs workers at N={MAX_N}, all blocked BS=32 (strong scaling)")
 ax.grid(True, linestyle="-", linewidth=0.5, color="#e1e0d9")
 ax.set_axisbelow(True)
 for spine in ("top", "right"):
@@ -221,7 +260,7 @@ ax.set_xticks(range(len(worker_counts)))
 ax.set_xticklabels([str(w) for w in worker_counts])
 ax.set_xlabel("Workers (P_total)")
 ax.set_ylabel(f"Median time_total (s) at N={MAX_N}")
-ax.set_title(f"Matched-worker-count comparison, N={MAX_N}")
+ax.set_title(f"Matched-worker-count comparison, N={MAX_N}, all blocked BS=32")
 ax.grid(True, axis="y", linestyle="-", linewidth=0.5, color="#e1e0d9")
 ax.set_axisbelow(True)
 for spine in ("top", "right"):
@@ -268,7 +307,7 @@ ax.set_xticks(range(len(worker_counts)))
 ax.set_xticklabels([str(w) for w in worker_counts])
 ax.set_xlabel("Workers (P_total)")
 ax.set_ylabel(f"Median time (s) at N={MAX_N}")
-ax.set_title(f"Compute vs. communication time, N={MAX_N}")
+ax.set_title(f"Compute vs. communication time, N={MAX_N}, both blocked BS=32")
 ax.grid(True, axis="y", linestyle="-", linewidth=0.5, color="#e1e0d9")
 ax.set_axisbelow(True)
 for spine in ("top", "right"):

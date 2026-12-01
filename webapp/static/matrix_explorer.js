@@ -85,8 +85,8 @@
       wait: 'done · waiting in MPI_Gatherv',
       overview: (c) => `MPI starts <b>${c.P}</b> process${c.P > 1 ? 'es' : ''}, each with its own memory: each rank holds only its own rows of A, its own copy of B and its own rows of C (the boxes above). No two ranks write the same cell; the only data that moves is the scatter, the broadcast and the gather. With ${c.P} rank${c.P > 1 ? 's' : ''} the ${M * M} cells take <b>${c.L}</b> steps. <b>Click a rank or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'It reads only the rows of A it received plus its own copy of B, and writes only its own rows of C (C_local); MPI_Gatherv copies them to the root.',
-      code: (c, w, lo, hi) => `MPI_Scatterv(A, counts, displs, ..., A_local, ...);  // rows ${lo}..${hi}\nMPI_Bcast(B, N*N, ...);                 // full copy of B\n${NAIVE(0, `${hi - lo + 1}`, 'A_local', 'C_local')}\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
-      foot: (c) => `A slowed-down model of the row split in <code>mpi_only.c</code>, which runs the naive kernel only. ${stepDef(c, 'every rank')}All ranks at the same time: the ideal case, not a timing; the real scatter, broadcast and gather also take time. `,
+      code: (c, w, lo, hi) => `MPI_Scatterv(A, counts, displs, ..., A_local, ...);  // rows ${lo}..${hi}\nMPI_Bcast(B, N*N, ...);                 // full copy of B\n${c.algo === 'naive' ? NAIVE(0, `${hi - lo + 1}`, 'A_local', 'C_local') : `multiply_blocked(A_local, B, C_local, ${hi - lo + 1}, ${c.N}, ${c.bs});\n  // tiles: ii -> kk -> jj`}\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
+      foot: (c) => `A slowed-down model of the row split in <code>mpi_only.c</code>.${stepDef(c, 'every rank')}All ranks at the same time: the ideal case, not a timing; the real scatter, broadcast and gather also take time. `,
     },
     hybrid: {
       lanes: 'Ranks × threads',
@@ -98,7 +98,7 @@
       wait: 'done · waiting at barrier',
       overview: (c) => `Rows split twice, as in <code>hybrid.c</code>: first across <b>${c.P}</b> rank${c.P > 1 ? 's' : ''} with separate memory (the boxes above), then across <b>${c.T}</b> thread${c.T > 1 ? 's' : ''} inside each rank, which share that rank's memory. ${n(c.W, 'worker')}, so the ${M * M} cells take <b>${c.L}</b> steps. <b>Click a worker or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'Its rank received these rows of A and its own copy of B; the threads of one rank share that memory, and each writes only its own rows of C_local.',
-      code: (c, w, lo, hi, rlo) => `MPI_Scatterv(A, ..., A_local, ...);   // rank's rows\nMPI_Bcast(B, N*N, ...);\n#pragma omp parallel                  // ${c.labels[w]}: local rows ${lo - rlo}..${hi - rlo}\nmultiply_blocked(A_local+${lo - rlo}, B, C_local+${lo - rlo}, ${hi - lo + 1}, ${c.N}, ${c.bs});\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
+      code: (c, w, lo, hi, rlo) => `MPI_Scatterv(A, ..., A_local, ...);   // rank's rows\nMPI_Bcast(B, N*N, ...);\n${c.algo === 'naive' ? `#pragma omp parallel for schedule(static)   // ${c.labels[w]}: local rows ${lo - rlo}..${hi - rlo}\n${NAIVE(lo - rlo, hi - rlo + 1, 'A_local', 'C_local')}` : `#pragma omp parallel                  // ${c.labels[w]}: local rows ${lo - rlo}..${hi - rlo}\nmultiply_blocked(A_local+${lo - rlo}, B, C_local+${lo - rlo}, ${hi - lo + 1}, ${c.N}, ${c.bs});`}\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
       foot: (c) => `A slowed-down model of the rank-then-thread split in <code>hybrid.c</code>. ${stepDef(c, 'every thread')}All threads at the same time: the ideal case, not a timing. `,
     },
   };

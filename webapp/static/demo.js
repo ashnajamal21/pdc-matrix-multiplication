@@ -36,7 +36,7 @@ const COPY = {
   sequential: ['One worker. Every row.', 'The baseline: a single thread multiplies the whole matrix, row after row.'],
   openmp: ['Many hands, one memory.', 'Threads split the rows of C between them and share A and B in memory.'],
   mpi: ['Many programs, passing rows.', 'Separate processes: the root scatters rows, every rank computes, the root gathers the result.'],
-  hybrid: ['Ranks that run threads.', 'MPI processes split the rows; inside each process, OpenMP threads run the blocked kernel.'],
+  hybrid: ['Ranks that run threads.', 'MPI processes split the rows; inside each process, OpenMP threads split those rows again.'],
 };
 const MAX_CHART_RUNS = 40;
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -76,34 +76,31 @@ function updateEdgeRail() {
   $('edge-rail').textContent = `PDC · ${currentVariant} · N=${N}${detail} · 16MM`;
 }
 
-// Explorer config for a variant, read from the form: P ranks x T threads per rank
-// (Sequential 1x1, OpenMP 1xT, MPI Px1), with the kernel each binary really runs.
+// Explorer config for a variant, read from the same form fields the Run uses:
+// P ranks x T threads per rank (Sequential 1x1, OpenMP 1xT, MPI Px1). Every variant
+// runs the same two kernels, chosen by the shared algo/block_size fields.
 function explorerConfig(variant) {
   let P = 1;
   let T = 1;
-  let algo = $('field-algo').value;
-  let blockSize = parseInt($('field-block_size').value, 10);
   if (variant === 'openmp') T = parseInt($('field-threads').value, 10) || 1;
-  if (variant === 'mpi') {
-    P = parseInt($('field-processes').value, 10) || 1;
-    algo = 'naive'; // mpi_only.c has the naive kernel only
-  }
-  if (variant === 'hybrid') {
-    [P, T] = $('field-combo').value.split(',').map(Number);
-    algo = 'blocked'; // hybrid.c always runs the blocked kernel
-    blockSize = parseInt($('field-block_size_hybrid').value, 10);
-  }
-  const label = (w) => (variant === 'mpi' ? `R${w}` : variant === 'hybrid' ? `R${Math.floor(w / T)}\u00b7T${w % T}` : `T${w}`);
+  if (variant === 'mpi') P = parseInt($('field-processes').value, 10) || 1;
+  if (variant === 'hybrid') [P, T] = $('field-combo').value.split(',').map(Number);
+  const label = (w) => (variant === 'mpi' ? `R${w}` : variant === 'hybrid' ? `R${Math.floor(w / T)}·T${w % T}` : `T${w}`);
   return {
     variant,
     N: parseInt($('field-N').value, 10),
     seed: parseInt($('field-seed').value, 10), // NaN for '' or '-': the explorer then uses 42, like collectParams
-    algo,
-    blockSize,
+    algo: $('field-algo').value,
+    blockSize: parseInt($('field-block_size').value, 10),
     ranks: P,
     owners: window.MatrixExplorer.splitRanks(P, T),
     labels: Array.from({ length: P * T }, (_, w) => label(w)),
   };
+}
+
+// Short label for a kernel choice; speedups only compare runs with equal labels.
+function kernelLabel(algo, blockSize) {
+  return algo === 'blocked' ? `blocked BS=${blockSize}` : 'naive';
 }
 
 function buildAnimation(variant) {
@@ -118,51 +115,48 @@ function collectParams(variant) {
     return { error: 'N must be an integer between 1 and 20000.' };
   }
 
-  if (variant === 'sequential' || variant === 'openmp') {
-    const algo = $('field-algo').value;
-    const block_size = parseInt($('field-block_size').value, 10);
-    const body = { N, seed, algo };
-    let summary = `N=${N} algo=${algo}`;
-    if (algo === 'blocked') {
-      body.block_size = block_size;
-      summary += ` BS=${block_size}`;
-    }
-    if (variant === 'openmp') {
-      const threads = parseInt($('field-threads').value, 10);
-      body.threads = threads;
-      summary = `N=${N} T=${threads} algo=${algo}` + (algo === 'blocked' ? ` BS=${block_size}` : '');
-      return { body, summary, N, workers: threads };
-    }
-    return { body, summary, N, workers: 1 };
-  }
+  // Same kernel fields for every variant, so any two runs can use the same loop.
+  const algo = $('field-algo').value;
+  const block_size = parseInt($('field-block_size').value, 10);
+  const body = { N, seed, algo };
+  if (algo === 'blocked') body.block_size = block_size;
+  const kernel = kernelLabel(algo, block_size);
+  const k = `algo=${algo}` + (algo === 'blocked' ? ` BS=${block_size}` : '');
 
+  if (variant === 'sequential') {
+    return { body, summary: `N=${N} ${k}`, N, workers: 1, kernel };
+  }
+  if (variant === 'openmp') {
+    const threads = parseInt($('field-threads').value, 10);
+    body.threads = threads;
+    return { body, summary: `N=${N} T=${threads} ${k}`, N, workers: threads, kernel };
+  }
   if (variant === 'mpi') {
     const processes = parseInt($('field-processes').value, 10);
-    return { body: { N, seed, processes }, summary: `N=${N} P=${processes}`, N, workers: processes };
+    body.processes = processes;
+    return { body, summary: `N=${N} P=${processes} ${k}`, N, workers: processes, kernel };
   }
-
   const [p, t] = $('field-combo').value.split(',').map(Number);
-  const block_size = parseInt($('field-block_size_hybrid').value, 10);
-  return {
-    body: { N, seed, processes: p, threads: t, block_size },
-    summary: `N=${N} P=${p} T=${t} BS=${block_size}`,
-    N,
-    workers: p * t,
-  };
+  body.processes = p;
+  body.threads = t;
+  return { body, summary: `N=${N} P=${p} T=${t} ${k}`, N, workers: p * t, kernel };
 }
 
-// Latest successful sequential run at the same N: the baseline for speedup.
-function baselineFor(N) {
+// Latest successful sequential run at the same N with the same kernel: the
+// baseline for speedup. A different kernel would fold the loop's own speed
+// into the "parallel" speedup, so it never counts as a baseline.
+function baselineFor(N, kernel) {
   for (let i = history.length - 1; i >= 0; i--) {
     const r = history[i];
-    if (r.variant === 'sequential' && r.status === 'ok' && r.N === N && typeof r.time_total === 'number') return r;
+    if (r.variant === 'sequential' && r.status === 'ok' && r.N === N && r.kernel === kernel
+        && typeof r.time_total === 'number') return r;
   }
   return null;
 }
 
 function speedupFor(row) {
   if (row.variant === 'sequential' || row.status !== 'ok' || !(row.time_total > 0)) return null;
-  const base = baselineFor(row.N);
+  const base = baselineFor(row.N, row.kernel);
   return base ? base.time_total / row.time_total : null;
 }
 
@@ -186,7 +180,7 @@ function develop(el, finalText) {
   requestAnimationFrame(step);
 }
 
-function showResult(variant, summary, data, httpStatus, N) {
+function showResult(variant, summary, data, httpStatus, N, kernel) {
   const panel = $('result-panel');
   const body = $('result-body');
   panel.hidden = false;
@@ -194,8 +188,8 @@ function showResult(variant, summary, data, httpStatus, N) {
   panel.classList.add(data.status === 'ok' ? 'ok' : 'error');
 
   const ok = data.status === 'ok';
-  const x = speedupFor({ variant, status: data.status, time_total: data.time_total, N });
-  const base = baselineFor(N);
+  const x = speedupFor({ variant, status: data.status, time_total: data.time_total, N, kernel });
+  const base = baselineFor(N, kernel);
 
   // The speedup is the takeaway, so it leads; the measured seconds are one quiet row.
   let figure = '';
@@ -203,13 +197,13 @@ function showResult(variant, summary, data, httpStatus, N) {
   const measured = [];
   if (ok && x !== null) {
     figure = `\u00d7${x.toFixed(2)}`;
-    caption = `speedup vs sequential at N=${N} (${fmt(base.time_total)} s), a single run each`;
+    caption = `speedup vs sequential ${kernel} at N=${N} (${fmt(base.time_total)} s), same kernel, a single run each`;
     measured.push(['time_total', data.time_total]);
   } else if (ok) {
     figure = fmt(data.time_total);
     caption = variant === 'sequential'
-      ? 'time_total, seconds. This is now the baseline for speedup at this N.'
-      : `time_total, seconds. Run Sequential at N=${N} to see the speedup.`;
+      ? `time_total, seconds. This is now the baseline for ${kernel} runs at this N.`
+      : `time_total, seconds. Run Sequential at N=${N} with ${kernel} to see the speedup.`;
   }
   if ('time_compute' in data) {
     measured.push(['time_compute', data.time_compute], ['time_comm', data.time_comm]);
@@ -243,8 +237,9 @@ function showResult(variant, summary, data, httpStatus, N) {
   }
 }
 
-function recordHistory(variant, summary, data, N, workers) {
+function recordHistory(variant, summary, data, N, workers, kernel) {
   history.push({
+    kernel,
     n: history.length + 1,
     ts: new Date().toLocaleTimeString(),
     variant,
@@ -285,20 +280,21 @@ function renderLegend() {
   )).join('');
 }
 
-// Speedup series at the N of the latest run, against the latest sequential run at that N.
+// Speedup series at the N and kernel of the latest run, against the latest
+// sequential run with that same N and kernel.
 function speedupSeries() {
   const ok = history.filter((r) => r.status === 'ok' && typeof r.time_total === 'number');
   if (!ok.length) return null;
-  const N = ok[ok.length - 1].N;
-  const base = baselineFor(N);
+  const { N, kernel } = ok[ok.length - 1];
+  const base = baselineFor(N, kernel);
   const series = {};
   if (base) {
-    ok.filter((r) => r.N === N && r.time_total > 0).forEach((r) => {
+    ok.filter((r) => r.N === N && r.kernel === kernel && r.time_total > 0).forEach((r) => {
       (series[r.variant] = series[r.variant] || {})[r.workers] = base.time_total / r.time_total;
     });
     series.sequential = { 1: 1 };
   }
-  return { N, base, series, last: ok[ok.length - 1] };
+  return { N, kernel, base, series, last: ok[ok.length - 1] };
 }
 
 function drawMarker(ctx, shape, x, y, r) {
@@ -322,7 +318,7 @@ function drawChart() {
   if (!hasData) {
     empty.textContent = !data
       ? 'Run Sequential, then a parallel variant at the same N, to plot speedup against workers.'
-      : `Run Sequential at N=${data.N} to plot speedup against it.`;
+      : `Run Sequential at N=${data.N} with ${data.kernel} to plot speedup against it.`;
     return;
   }
   canvas.setAttribute('aria-label', `Speedup against number of workers at N=${data.N}, relative to sequential. Exact values are in the run log table.`);
@@ -354,8 +350,8 @@ function drawChart() {
   ctx.fillStyle = col.text;
   ctx.textAlign = 'left';
   ctx.fillText(narrow
-    ? `Speedup vs workers, N=${data.N}`
-    : `Speedup vs workers at N=${data.N} (\u00d7 sequential, ${data.base.time_total.toFixed(4)} s)`, pad.left, 14);
+    ? `Speedup vs workers, N=${data.N}, ${data.kernel}`
+    : `Speedup vs workers at N=${data.N}, ${data.kernel} (× sequential ${data.kernel}, ${data.base.time_total.toFixed(4)} s)`, pad.left, 14);
 
   ctx.textAlign = 'right';
   for (let v = 0; v <= ymax; v += ymax > 8 ? 2 : 1) {
@@ -412,7 +408,7 @@ function drawChart() {
   // ring the run you just made
   const l = data.last;
   const latest = data.series[l.variant] && data.series[l.variant][l.workers];
-  if (l.N === data.N && latest !== undefined) {
+  if (l.N === data.N && l.kernel === data.kernel && latest !== undefined) {
     ctx.strokeStyle = col.latest;
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(px(l.workers) + DODGE[l.variant], py(latest), 9, 0, Math.PI * 2); ctx.stroke();
@@ -452,7 +448,8 @@ function setupTabs() {
 }
 
 function setupLivePreviewFields() {
-  ['field-threads', 'field-processes', 'field-combo', 'field-N', 'field-seed', 'field-algo', 'field-block_size', 'field-block_size_hybrid'].forEach((id) => {
+  // Every field the explorer reads rebuilds it, for every variant.
+  ['field-threads', 'field-processes', 'field-combo', 'field-N', 'field-seed', 'field-algo', 'field-block_size'].forEach((id) => {
     $(id).addEventListener('change', () => { updateEdgeRail(); buildAnimation(currentVariant); });
   });
   $('field-algo').addEventListener('change', (e) => {
@@ -517,7 +514,7 @@ function setupForm() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const variant = currentVariant;
-    const { body, summary, N, workers, error } = collectParams(variant);
+    const { body, summary, N, workers, kernel, error } = collectParams(variant);
     if (error) {
       statusMsg.textContent = error;
       statusMsg.classList.add('error');
@@ -538,8 +535,8 @@ function setupForm() {
         body: JSON.stringify(body),
       });
       const data = await resp.json();
-      recordHistory(variant, summary, data, N, workers);
-      showResult(variant, summary, data, resp.status, N);
+      recordHistory(variant, summary, data, N, workers, kernel);
+      showResult(variant, summary, data, resp.status, N, kernel);
       drawChart();
     } catch (err) {
       statusMsg.textContent = `Network error: ${err.message}`;

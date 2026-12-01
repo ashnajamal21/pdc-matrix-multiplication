@@ -11,11 +11,13 @@
 # Worker-count axis W in {1,2,4,8} per variant:
 #   sequential:  no W axis, just algo in {naive, blocked BS=32}
 #   openmp_only: W = threads,   algo in {naive, blocked BS=32}
-#   mpi_only:    W = processes, naive only (no blocked kernel in this file)
+#   mpi_only:    W = processes, algo in {naive, blocked BS=32}
 #   hybrid:      (P,T) = (1,1),(2,1),(2,2),(2,4) for W=1,2,4,8 -- P=2 fixed
 #                from W=2 up, threads scaled, so there's one consistent
 #                "2 processes, more threads" hybrid story across sizes.
-#                Always blocked, BS=32 (no naive path in hybrid.c).
+#                algo in {naive, blocked BS=32}.
+# Every variant runs both kernels, so any two variants can be compared with
+# the same inner loop (block_size=0 in the CSV means naive).
 #
 # Correctness: dumps for the one-time-per-config spot check are written to
 # results/raw/.bench_tmp, on the real ext4 filesystem, NOT /tmp -- /tmp on
@@ -123,52 +125,60 @@ for N in $SIZES; do
         done
     done
 
-    # ---------------- mpi_only (naive only) ----------------
-    for P in 1 2 4 8; do
-        for RUN in $REPEATS; do
-            if [ "$RUN" = "1" ]; then
-                DUMP="$DUMPDIR/mpi_${N}_${P}.bin"
-                LINE=$(mpirun -n $P ./src/mpi_only $N $SEED "$DUMP")
-                RC=$?
-                if [ $RC -eq 0 ]; then OK=$(check_dump $N "$DUMP"); else OK=0; fi
-            else
-                LINE=$(mpirun -n $P ./src/mpi_only $N $SEED "")
-                RC=$?
-            fi
-            if [ $RC -eq 0 ]; then
-                TT=$(extract "$LINE" time_total)
-                TC=$(extract "$LINE" time_compute)
-                TM=$(extract "$LINE" time_comm)
-                record mpi_only $N $P 1 0 $RUN "$TT" "$TC" "$TM" "$OK"
-            else
-                record mpi_only $N $P 1 0 $RUN "" "" "" 0
-            fi
+    # ---------------- mpi_only (naive + blocked BS=32) ----------------
+    for ALGO in naive blocked; do
+        BS=0
+        [ "$ALGO" = "blocked" ] && BS=32
+        for P in 1 2 4 8; do
+            for RUN in $REPEATS; do
+                if [ "$RUN" = "1" ]; then
+                    DUMP="$DUMPDIR/mpi_${ALGO}_${N}_${P}.bin"
+                    LINE=$(mpirun -n $P ./src/mpi_only $N $SEED "$DUMP" $ALGO 32)
+                    RC=$?
+                    if [ $RC -eq 0 ]; then OK=$(check_dump $N "$DUMP"); else OK=0; fi
+                else
+                    LINE=$(mpirun -n $P ./src/mpi_only $N $SEED "" $ALGO 32)
+                    RC=$?
+                fi
+                if [ $RC -eq 0 ]; then
+                    TT=$(extract "$LINE" time_total)
+                    TC=$(extract "$LINE" time_compute)
+                    TM=$(extract "$LINE" time_comm)
+                    record mpi_only $N $P 1 $BS $RUN "$TT" "$TC" "$TM" "$OK"
+                else
+                    record mpi_only $N $P 1 $BS $RUN "" "" "" 0
+                fi
+            done
         done
     done
 
-    # ---------------- hybrid (always blocked, BS=32) ----------------
+    # ---------------- hybrid (naive + blocked BS=32) ----------------
     # (P,T) pairs chosen so W=P*T sweeps 1,2,4,8 with P=2 fixed from W=2 up
-    for COMBO in "1 1" "2 1" "2 2" "2 4"; do
-        P=$(echo $COMBO | cut -d' ' -f1)
-        T=$(echo $COMBO | cut -d' ' -f2)
-        for RUN in $REPEATS; do
-            if [ "$RUN" = "1" ]; then
-                DUMP="$DUMPDIR/hybrid_${N}_${P}_${T}.bin"
-                LINE=$(mpirun -n $P ./src/hybrid $N $SEED $T 32 "$DUMP")
-                RC=$?
-                if [ $RC -eq 0 ]; then OK=$(check_dump $N "$DUMP"); else OK=0; fi
-            else
-                LINE=$(mpirun -n $P ./src/hybrid $N $SEED $T 32 "")
-                RC=$?
-            fi
-            if [ $RC -eq 0 ]; then
-                TT=$(extract "$LINE" time_total)
-                TC=$(extract "$LINE" time_compute)
-                TM=$(extract "$LINE" time_comm)
-                record hybrid $N $P $T 32 $RUN "$TT" "$TC" "$TM" "$OK"
-            else
-                record hybrid $N $P $T 32 $RUN "" "" "" 0
-            fi
+    for ALGO in naive blocked; do
+        BS=0
+        [ "$ALGO" = "blocked" ] && BS=32
+        for COMBO in "1 1" "2 1" "2 2" "2 4"; do
+            P=$(echo $COMBO | cut -d' ' -f1)
+            T=$(echo $COMBO | cut -d' ' -f2)
+            for RUN in $REPEATS; do
+                if [ "$RUN" = "1" ]; then
+                    DUMP="$DUMPDIR/hybrid_${ALGO}_${N}_${P}_${T}.bin"
+                    LINE=$(mpirun -n $P ./src/hybrid $N $SEED $T 32 "$DUMP" $ALGO)
+                    RC=$?
+                    if [ $RC -eq 0 ]; then OK=$(check_dump $N "$DUMP"); else OK=0; fi
+                else
+                    LINE=$(mpirun -n $P ./src/hybrid $N $SEED $T 32 "" $ALGO)
+                    RC=$?
+                fi
+                if [ $RC -eq 0 ]; then
+                    TT=$(extract "$LINE" time_total)
+                    TC=$(extract "$LINE" time_compute)
+                    TM=$(extract "$LINE" time_comm)
+                    record hybrid $N $P $T $BS $RUN "$TT" "$TC" "$TM" "$OK"
+                else
+                    record hybrid $N $P $T $BS $RUN "" "" "" 0
+                fi
+            done
         done
     done
 
