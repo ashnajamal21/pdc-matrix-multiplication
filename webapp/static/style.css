@@ -270,6 +270,19 @@ tr.status-error td { color: var(--fogged); }
 .omp-mat figcaption b { font: 800 1.3rem/1 var(--display); letter-spacing: 0.04em; color: var(--emulsion); margin-right: 0.35rem; }
 /* 8x8 digits; first column holds the owner tags. Cells fit three digits (C <= 8*9*9 = 648). */
 .omp-model { margin: 0 0 0.6rem; font: 500 0.8rem/1.4 var(--mono); color: var(--muted); }
+/* chapter bar ①–④: the current chapter is sepia (current, not live) */
+.omp-chapters { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.omp-chapters button {
+  min-height: 2.25rem; padding: 0 0.8rem; border: 1px solid var(--line); border-radius: 5px; background: var(--leader); color: var(--muted);
+  font: 600 0.78rem/1 var(--label); letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+.omp-chapters button:hover { border-color: var(--line-hi); color: var(--ink); }
+.omp-chapters button[aria-current="step"] { border-color: var(--sepia); background: var(--panel-2); color: #ece3d6; }
+/* blocked kernel: tile frames drawn in the grid gap around each 2x2 tile */
+.omp-tile { pointer-events: none; outline: 1px solid var(--faint); border-radius: 2px; }
+/* a partial sum (blocked): not all k tiles have added in yet */
+.omp-cell.partial { color: var(--muted); }
 .omp-grid { display: grid; grid-template-columns: 1.6rem repeat(8, minmax(0, 1fr)); gap: 2px; }
 .omp-tag { grid-column: 1; display: flex; align-items: center; justify-content: center; font: 500 0.66rem/1 var(--mono); color: var(--tc); }
 .omp-cell {
@@ -298,6 +311,10 @@ tr.status-error td { color: var(--fogged); }
 .omp-rank-grid .omp-cell { font-size: 0.62rem; }
 .omp-rank-grid[data-rm="c"] .omp-cell { background: color-mix(in oklab, var(--tc) 7%, var(--cell-bg)); }
 .omp-rank-grid[data-rm="c"] .omp-cell.filled { background: color-mix(in oklab, var(--tc) 30%, var(--cell-bg)); color: #ece3d6; }
+/* ④ MPI_Gatherv: the rank whose rows are copied now, and those rows landing in the root's C */
+.omp-rank { transition: border-color 0.2s ease; }
+.omp-rank.sending { border-color: var(--sepia); }
+.omp-grid[data-m="c"] .omp-cell.arrive { box-shadow: inset 0 0 0 1.5px var(--sepia); }
 /* hybrid worker labels (R0·T1) need a wider tag column and lane chip */
 body[data-variant="hybrid"] .omp-grid { grid-template-columns: 2.3rem repeat(8, minmax(0, 1fr)); }
 body[data-variant="hybrid"] .omp-lane { grid-template-columns: 4.8rem 9.5rem 1fr 12rem; }
@@ -409,6 +426,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .tab { min-width: 7rem; }
   .differ .strip { overflow-x: auto; }
   .differ-table { min-width: 36rem; }
+  .omp-chapters { gap: 0.3rem; }
+  .omp-chapters button { padding: 0 0.55rem; letter-spacing: 0.06em; }
 }
 @media (max-width: 1360px) { .edge-rail { display: none; } }
 @media (prefers-reduced-motion: reduce) {
