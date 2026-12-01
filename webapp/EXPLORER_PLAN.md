@@ -104,9 +104,8 @@ Orange (Light Leak) only on the live multiply, Run, and focus.
     still orange at rest; reduced motion; cramped speedup chart at 390px.
 
 - [ ] **7. Finish**
-  - Blocker first: `origin/main` has a teammate's work (1f4957d, 217a5da, 5aa41ae) not in this branch:
-    its own all-variant explorer, plus MPI/Hybrid kernel choice in src/, app.py and the form.
-    Decide with the user how to merge before finishing; chunk 5's copy/config must follow 5aa41ae.
+  - [x] Merged `origin/main` (f907ce3): teammate's backend/C/benchmarks kept, their explorer.js dropped,
+    MPI/Hybrid explorer follows the shared algo field. Teammate should be told before pushing.
   - DESIGN.md is stale: Play/scrub orange only while playing, ② pair ring, chart latest-run ring is ink,
     16×16 grid → 8×8 digits, lane model gone. PRODUCT.md and webapp/README.md also mention the old explorer.
   - Known nits: sticky phone transport covers the model label at the top; end-of-② hint and the
