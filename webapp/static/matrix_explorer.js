@@ -8,8 +8,10 @@
 
   const M = 8;                // model matrices are M x M (8 divides by 1, 2, 4, 8)
   const STEP_SECONDS = 0.45;  // one cell-step at 1x: fixed, so fewer steps per worker visibly finish sooner
+  const TILE = 2;             // blocked kernel: one model tile = TILE x TILE model cells
   const MAC_SECONDS = 1.2;    // one multiply-add of chapter ② at 1x: slow enough to read the numbers
   const SPEEDS = [0.25, 0.5, 1, 2];
+  const CHAPTERS = ['① Split', '② Multiply one cell', '③ All at once', '④ Join'];
   let speed = 1;
   let raf = 0;
   let mounted = null;         // stage of the live mount, so its click handler can be dropped
@@ -26,23 +28,33 @@
 
   // Every user-facing string of the explorer, per variant. c = { N, W, L, P, T, labels, algo, bs };
   // code() also gets the worker w, its real rows lo..hi and its rank's first real row rlo.
+  // join(c, r) / joinLane(c, rank, r) word chapter ④ at its step r (MPI/Hybrid: ranks 0..r gathered).
   const NAIVE = (i, rows, a, cc) => `for (i = ${i}; i < ${rows}; i++)\n  for (k = 0; k < N; k++)\n    for (j = 0; j < N; j++)\n      ${cc}[i][j] += ${a}[i][k] * B[k][j];`;
   const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  // What one ③ step is, per kernel; who = 'the thread' / 'every thread' / 'every rank'.
+  const work = (c) => (c.algo === 'blocked' ? 'processes one tile of its own rows' : 'computes one of its own cells');
+  const stepDef = (c, who) => (c.algo === 'blocked'
+    ? `One step = ${who} processes one (ii, kk, jj) tile in the loop order of <code>multiply_blocked</code> (ii &rarr; kk &rarr; jj); tile = ${TILE}&times;${TILE} model cells for block_size ${c.bs}. A tile adds only its ${TILE} k terms, so a cell of C shows a partial sum (grey) until all ${M / TILE} kk tiles have added to it.${c.W === M ? ` With one model row per worker the tiles are clipped to 1&times;${TILE} (i_max in the C code), so ${c.L} steps here is a model artefact, not a slowdown.` : ''} `
+    : `One step = ${who} computes one cell of C (one dot product). `);
+  const gathered = (c, r) => `MPI_Gatherv copies each rank's rows of C into the root's C, shown one rank per step: ${r === 0 ? 'rank 0 copies its own rows' : `rank ${r}'s rows arrive`}` +
+    (r === c.P - 1 ? ' — C is complete on rank 0.' : ` (${r + 1} of ${c.P}).`);
   const VARIANT_COPY = {
     sequential: {
       lanes: 'Thread',
       caps: ['read &mdash; every row', 'read &mdash; all of it', 'written &mdash; every cell'],
       split: (c) => `① Split: nothing to split — one thread (${c.labels[0]}) owns all ${M} rows; there is no team and no fork.`,
-      compute: () => '③ One cell per step: the single thread works through C row by row, one dot product at a time.',
-      join: () => `Done: the one thread has computed all ${M * M} cells of C — there is nothing to join.`,
+      compute: (c) => (c.algo === 'blocked'
+        ? `③ One tile per step: the single thread walks the tiles in ii → kk → jj order; each tile adds ${TILE} k terms into a block of C.`
+        : '③ One cell per step: the single thread works through C row by row, one dot product at a time.'),
+      join: () => `④ Done: the one thread has computed all ${M * M} cells of C — there is nothing to join.`,
+      joinLane: () => 'done',
       wait: 'done',
-      joined: 'is done: C is complete.',
       overview: (c) => `One thread computes all ${M * M} cells of C, row by row; each cell is one dot product of a row of A with a column of B. Nothing is split, so the ${M * M} cells take <b>${c.L}</b> steps. <b>Click the thread or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'It reads all of A and all of B and writes every cell of C.',
       code: (c) => (c.algo === 'naive'
         ? `multiply_naive(A, B, C, ${c.N});\n${NAIVE(0, 'N', 'A', 'C')}`
         : `multiply_blocked(A, B, C, ${c.N}, ${c.N}, ${c.bs});   // all rows\n  // tiles: ii -> kk -> jj`),
-      foot: (c) => `A slowed-down model of <code>sequential.c</code>. One step = the thread computes one cell of C (one dot product). ${c.algo === 'blocked' ? `The blocked kernel visits the same cells tile by tile (block_size ${c.bs}); here they fill one by one. ` : ''}`,
+      foot: (c) => `A slowed-down model of <code>sequential.c</code>. ${stepDef(c, 'the thread')}`,
     },
     openmp: {
       lanes: 'Threads',
@@ -50,42 +62,44 @@
       split: (c) => (c.W === 1
         ? `① Split: with one thread there is no team to fork — ${c.labels[0]} owns all ${M} rows.`
         : `① Split: the master thread forks a team of ${c.W} threads; each one owns ${M / c.W} of the ${M} rows of A and C.`),
-      compute: () => '③ All at once (ideal model): every thread computes one of its own cells per step, all at the same time.',
-      join: () => 'Join: every thread reached the implicit barrier at the end of the parallel region — C is complete.',
+      compute: (c) => `③ All at once (ideal model): every thread ${work(c)} per step, all at the same time.`,
+      join: (c) => (c.W === 1
+        ? '④ Join: one thread, so the implicit barrier at the end of the parallel region has nobody to wait for — C is complete.'
+        : `④ Join: each thread stops at the implicit barrier at the end of the parallel region until all ${c.W} have arrived. The ${M} rows split evenly here, so every thread had the same ${c.L} steps and none waits; the team joins and C is complete.`),
+      joinLane: () => 'at barrier · joined',
       wait: 'done · waiting at barrier',
-      joined: 'is done and the team has joined.',
       overview: (c) => `The team splits the ${M} rows of C into <b>${c.W}</b> contiguous band${c.W > 1 ? 's' : ''}. Each thread multiplies its own rows of A by all of B &mdash; no two threads ever touch the same cell of C, so no locks are needed. With ${c.W} thread${c.W > 1 ? 's' : ''} the ${M * M} cells take <b>${c.L}</b> steps. <b>Click a thread or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'It reads only its own rows of A plus all of B (shared, never written) and writes only its own rows of C.',
       code: (c, w, lo, hi) => (c.algo === 'naive'
         ? `#pragma omp parallel for schedule(static)\nfor (i = ${lo}; i < ${hi + 1}; i++)       // ${c.labels[w]}'s rows\n  for (k = 0; k < ${c.N}; k++)\n    for (j = 0; j < ${c.N}; j++)\n      C[i][j] += A[i][k] * B[k][j];`
         : `#pragma omp parallel\nmy_rows = ${lo}..${hi}                // ${c.labels[w]}'s slice\nmultiply_blocked(A+${lo}, B, C+${lo}, ${hi - lo + 1}, ${c.N}, ${c.bs});\n  // tiles: ii -> kk -> jj`),
-      foot: (c) => `A slowed-down model of the row split in <code>openmp_only.c</code>. One step = every thread computes one of its own cells of C (one dot product) at the same time: the ideal case, not a timing. ${c.algo === 'blocked' ? `The blocked kernel visits the same cells tile by tile (block_size ${c.bs}); here they fill one by one. ` : ''}`,
+      foot: (c) => `A slowed-down model of the row split in <code>openmp_only.c</code>. ${stepDef(c, 'every thread')}All threads at the same time: the ideal case, not a timing. `,
     },
     mpi: {
       lanes: 'Ranks',
       caps: ['on the root &mdash; scattered by rows', 'on the root &mdash; broadcast whole', 'on the root &mdash; gathered at the end'],
       split: (c) => `① Split: ${c.P === 1 ? 'one process, so no other rank to share memory with' : `${c.P} separate processes that share no memory`}. MPI_Scatterv sends each rank its own ${n(M / c.P, 'row')} of A; MPI_Bcast copies all of B to every rank.`,
-      compute: () => '③ All at once (ideal model): every rank computes one cell of its own C rows per step, in its own memory. The root\'s C (main strip) only receives these rows at the gather.',
-      join: () => 'Join: MPI_Gatherv copies every rank\'s rows of C back to the root — C is complete on rank 0.',
+      compute: (c) => `③ All at once (ideal model): every rank ${work(c)} per step, in its own memory (the boxes above). The root's C (main strip) stays empty until the gather.`,
+      join: (c, r) => `④ Join: ${gathered(c, r)}`,
+      joinLane: (c, rank, r) => (rank <= r ? 'gathered on the root' : 'waiting in MPI_Gatherv'),
       wait: 'done · waiting in MPI_Gatherv',
-      joined: 'is done: its rows of C are gathered on the root.',
       overview: (c) => `MPI starts <b>${c.P}</b> process${c.P > 1 ? 'es' : ''}, each with its own memory: each rank holds only its own rows of A, its own copy of B and its own rows of C (the boxes above). No two ranks write the same cell; the only data that moves is the scatter, the broadcast and the gather. With ${c.P} rank${c.P > 1 ? 's' : ''} the ${M * M} cells take <b>${c.L}</b> steps. <b>Click a rank or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'It reads only the rows of A it received plus its own copy of B, and writes only its own rows of C (C_local); MPI_Gatherv copies them to the root.',
       code: (c, w, lo, hi) => `MPI_Scatterv(A, counts, displs, ..., A_local, ...);  // rows ${lo}..${hi}\nMPI_Bcast(B, N*N, ...);                 // full copy of B\n${NAIVE(0, `${hi - lo + 1}`, 'A_local', 'C_local')}\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
-      foot: () => 'A slowed-down model of the row split in <code>mpi_only.c</code>, which runs the naive kernel only. One step = every rank computes one of its own cells of C at the same time: the ideal case, not a timing; the real scatter, broadcast and gather also take time. ',
+      foot: (c) => `A slowed-down model of the row split in <code>mpi_only.c</code>, which runs the naive kernel only. ${stepDef(c, 'every rank')}All ranks at the same time: the ideal case, not a timing; the real scatter, broadcast and gather also take time. `,
     },
     hybrid: {
       lanes: 'Ranks × threads',
       caps: ['on the root &mdash; scattered by rows', 'on the root &mdash; broadcast whole', 'on the root &mdash; gathered at the end'],
       split: (c) => `① Split: MPI_Scatterv hands ${n(c.P, 'rank')} ${M / c.P} rows of A each, MPI_Bcast copies B to every rank, and inside each rank ${c.T === 1 ? 'one OpenMP thread takes all' : `${c.T} OpenMP threads share out`} those rows.`,
-      compute: () => '③ All at once (ideal model): every thread of every rank computes one of its own cells per step. The root\'s C (main strip) only receives these rows at the gather.',
-      join: () => 'Join: each rank\'s threads meet at the barrier, then MPI_Gatherv copies every rank\'s rows of C back to the root — C is complete on rank 0.',
+      compute: (c) => `③ All at once (ideal model): every thread of every rank ${work(c)} per step, in its rank's own memory (the boxes above). The root's C (main strip) stays empty until the gather.`,
+      join: (c, r) => `④ Join: each rank's threads have met at the barrier that ends the parallel region; then ${gathered(c, r)}`,
+      joinLane: (c, rank, r) => (rank <= r ? 'gathered on the root' : 'waiting in MPI_Gatherv'),
       wait: 'done · waiting at barrier',
-      joined: 'is done: its rank\'s rows of C are gathered on the root.',
       overview: (c) => `Rows split twice, as in <code>hybrid.c</code>: first across <b>${c.P}</b> rank${c.P > 1 ? 's' : ''} with separate memory (the boxes above), then across <b>${c.T}</b> thread${c.T > 1 ? 's' : ''} inside each rank, which share that rank's memory. ${n(c.W, 'worker')}, so the ${M * M} cells take <b>${c.L}</b> steps. <b>Click a worker or a row</b> to follow it; hover a cell of C to see which row of A and column of B it needs.`,
       reads: 'Its rank received these rows of A and its own copy of B; the threads of one rank share that memory, and each writes only its own rows of C_local.',
       code: (c, w, lo, hi, rlo) => `MPI_Scatterv(A, ..., A_local, ...);   // rank's rows\nMPI_Bcast(B, N*N, ...);\n#pragma omp parallel                  // ${c.labels[w]}: local rows ${lo - rlo}..${hi - rlo}\nmultiply_blocked(A_local+${lo - rlo}, B, C_local+${lo - rlo}, ${hi - lo + 1}, ${c.N}, ${c.bs});\nMPI_Gatherv(C_local, ..., C, counts, displs, ...);`,
-      foot: (c) => `A slowed-down model of the rank-then-thread split in <code>hybrid.c</code>. One step = every thread computes one of its own cells of C at the same time: the ideal case, not a timing. The blocked kernel visits the same cells tile by tile (block_size ${c.bs}); here they fill one by one. `,
+      foot: (c) => `A slowed-down model of the rank-then-thread split in <code>hybrid.c</code>. ${stepDef(c, 'every thread')}All threads at the same time: the ideal case, not a timing. `,
     },
   };
 
@@ -161,7 +175,9 @@
   // Self-check, once per mount: the values the model shows equal A·B computed
   // independently in the C code's i-k-j loop order, every row has one owner,
   // and the real row ranges derived from the owner map match the C split of N.
-  function selfCheck(A, B, C, owners, cells, realRows, N, P) {
+  // shownAt(s) is what chapter ③ draws after s steps: every (i, j, k) term is added exactly once,
+  // sums only grow (digits are >= 0), and after the last step every cell is final and equals A·B.
+  function selfCheck(A, B, C, owners, W, realRows, N, P, L, shownAt) {
     const ref = new Array(M * M).fill(0);
     for (let i = 0; i < M; i++) {
       for (let k = 0; k < M; k++) {
@@ -169,10 +185,38 @@
       }
     }
     console.assert(ref.every((v, x) => v === C[x]), 'matrix explorer: shown C != A·B');
-    console.assert(owners.length === M && owners.every((w) => w >= 0 && w < cells.length), 'matrix explorer: bad owner map');
-    console.assert(cells.reduce((n, c) => n + c.length, 0) === M * M, 'matrix explorer: cells not covered exactly once');
-    console.assert(sameRanges(realRows, cRanges(N, P, cells.length / P)),
+    console.assert(owners.length === M && owners.every((w) => w >= 0 && w < W), 'matrix explorer: bad owner map');
+    console.assert(sameRanges(realRows, cRanges(N, P, W / P)),
       'matrix explorer: model rows do not map onto the real row split');
+    let prev = shownAt(0);
+    for (let s = 1; s <= L; s++) {
+      const cur = shownAt(s);
+      console.assert(cur.val.every((v, x) => v >= prev.val[x] && cur.kDone[x] >= prev.kDone[x]),
+        `matrix explorer: partial sums shrink at step ${s}`);
+      prev = cur;
+    }
+    console.assert(prev.kDone.every((d) => d === M) && prev.val.every((v, x) => v === C[x]),
+      'matrix explorer: C after all steps != A·B');
+  }
+
+  // A worker's work units in the C code's order, over its model rows lo..hi. Naive: one cell (a whole
+  // dot product, k = 0..M-1) per unit, row by row. Blocked: one (ii, kk, jj) tile of multiply_blocked,
+  // ii -> kk -> jj, tiles counted from the worker's own first row (it gets A_rows + offset), clipped
+  // at its last row like i_max.
+  function unitsOf(lo, hi, blocked) {
+    const out = [];
+    if (!blocked) {
+      for (let i = lo; i <= hi; i++) for (let j = 0; j < M; j++) out.push({ i0: i, i1: i, j0: j, j1: j, k0: 0, k1: M - 1 });
+      return out;
+    }
+    for (let ii = lo; ii <= hi; ii += TILE) {
+      for (let kk = 0; kk < M; kk += TILE) {
+        for (let jj = 0; jj < M; jj += TILE) {
+          out.push({ i0: ii, i1: Math.min(ii + TILE - 1, hi), k0: kk, k1: kk + TILE - 1, j0: jj, j1: jj + TILE - 1 });
+        }
+      }
+    }
+    return out;
   }
 
   function unmount() {
@@ -219,14 +263,29 @@
       return sum;
     });
 
-    // Each worker's own cells of C, row by row: one cell (one dot product) per step.
-    const cells = labels.map(() => []);
-    owners.forEach((w, i) => { for (let j = 0; j < M; j++) cells[w].push({ i, j }); });
-    const L = Math.max(...cells.map((c) => c.length));
-    const modelRows = cells.map((c) => ({ lo: c[0].i, hi: c[c.length - 1].i }));
+    // Each worker's work units (cells, or tiles for the blocked kernel): one unit per ③ step.
+    const blocked = algo === 'blocked';
+    const modelRows = labels.map((_, w) => ({ lo: owners.indexOf(w), hi: owners.lastIndexOf(w) }));
+    const units = modelRows.map((r) => unitsOf(r.lo, r.hi, blocked));
+    const L = Math.max(...units.map((u) => u.length));
+    // C as ③ shows it after s steps: val = sum of the k terms added so far, kDone = how many of them.
+    const shownAt = (s) => {
+      const val = new Array(M * M).fill(0);
+      const kDone = new Uint8Array(M * M);
+      units.forEach((list) => list.slice(0, s).forEach((u) => {
+        for (let i = u.i0; i <= u.i1; i++) {
+          for (let j = u.j0; j <= u.j1; j++) {
+            for (let k = u.k0; k <= u.k1; k++) val[i * M + j] += A[i * M + k] * B[k * M + j];
+            kDone[i * M + j] += u.k1 - u.k0 + 1;
+          }
+        }
+      }));
+      return { val, kDone };
+    };
     const realRows = realRowsOf(owners, W, N);
-    selfCheck(A, B, C, owners, cells, realRows, N, P);
+    selfCheck(A, B, C, owners, W, realRows, N, P, L, shownAt);
     const ctx = { N, W, L, P, T: W / P, labels, algo, bs: cfg.blockSize };
+    const rankOf = (w) => Math.floor(w / ctx.T);
 
     // Running sums of one cell's dot product: sums[k] = Σ A[i][0..k]·B[0..k][j]. The math strip
     // renders from this, so the check below covers what the viewer reads.
@@ -238,12 +297,15 @@
       'matrix explorer: chapter ② running sum != C');
 
     // The timeline is a list of chapters; global step g walks through them in order.
-    // ② local = pair k being multiplied; ③ local = cell-steps done - 1.
+    // ② local = pair k being multiplied; ③ local = unit-steps done - 1;
+    // ④ local = MPI/Hybrid: last rank gathered so far (one rank per step), else the single join step.
     const segments = [
       { ch: 1, steps: 1, sec: STEP_SECONDS },
       { ch: 2, steps: M, sec: MAC_SECONDS },
       { ch: 3, steps: L, sec: STEP_SECONDS },
+      { ch: 4, steps: distributed ? P : 1, sec: STEP_SECONDS },
     ];
+    const chStart = segments.map((seg, x) => segments.slice(0, x).reduce((n, p) => n + p.steps, 0));
     const TOTAL = segments.reduce((n, seg) => n + seg.steps, 0) - 1;
     const locate = (step) => {
       for (const seg of segments) {
@@ -255,13 +317,12 @@
     const CH2 = 1;        // global step of the first ② sub-step
 
     let g = 0;            // global timeline step, 0..TOTAL
-    let s = 0;            // ③ cell-steps done by every worker (0 outside ③), derived from g
+    let s = 0;            // ③ unit-steps done by every worker (0 in ①②, L in ④), derived from g
     let pos = 0;          // fractional playback position
     let playing = false;
     let last = 0;
     let focus = null;     // worker id or null
-    const firstOwn = cells[W > 1 ? 1 : 0][0];
-    let cellPick = { i: firstOwn.i, j: firstOwn.j }; // the cell chapter ② multiplies
+    let cellPick = { i: modelRows[W > 1 ? 1 : 0].lo, j: 0 }; // the cell chapter ② multiplies
 
     // Owner tags span each contiguous run of rows in the first grid column.
     const tags = () => {
@@ -276,18 +337,30 @@
     };
     const cellsHtml = (m) => Array.from({ length: M * M }, (_, x) => {
       const r = Math.floor(x / M);
-      const tc = m === 'b' ? '' : ` style="--tc:var(--t${owners[r]})"`;
+      const tc = m === 'b' ? '' : `;--tc:var(--t${owners[r]})`;
       const v = m === 'a' ? A[x] : m === 'b' ? B[x] : '';
       // C cells are one roving tab stop: arrows move, Enter picks the cell for chapter ②
       const pickable = m === 'c' ? ` role="button" tabindex="-1" aria-label="C[${r}][${x % M}]"` : '';
-      return `<span class="omp-cell" data-r="${r}" data-c="${x % M}"${tc}${pickable}>${v}</span>`;
-    }).join('');
+      // explicit placement, so the tile frames below can overlap the cells
+      const at = `grid-area:${r + 1} / ${(x % M) + 2}`;
+      return `<span class="omp-cell" data-r="${r}" data-c="${x % M}" style="${at}${tc}"${pickable}>${v}</span>`;
+    }).join('') + tilesHtml(m);
+    // Blocked kernel: outline every tile the workers' units cover (A: i×k, B: k×j, C: i×j).
+    function tilesHtml(m) {
+      if (!blocked) return '';
+      const seen = new Set();
+      units.flat().forEach((u) => {
+        const [r0, r1, c0, c1] = m === 'a' ? [u.i0, u.i1, u.k0, u.k1] : m === 'b' ? [u.k0, u.k1, u.j0, u.j1] : [u.i0, u.i1, u.j0, u.j1];
+        seen.add(`${r0 + 1} / ${c0 + 2} / ${r1 + 2} / ${c1 + 3}`);
+      });
+      return [...seen].map((a) => `<span class="omp-tile" style="grid-area:${a}" aria-hidden="true"></span>`).join('');
+    }
 
     // MPI / Hybrid: one box per rank with only what that rank holds (its rows of A and C, a copy of B).
     const rankCells = (r, m) => owners.map((w, i) => (Math.floor(w / ctx.T) !== r ? '' : Array.from({ length: M }, (_, j) =>
       `<span class="omp-cell" data-r="${i}" data-c="${j}" style="--tc:var(--t${w})">${m === 'a' ? A[i * M + j] : ''}</span>`).join(''))).join('');
     const ranksHtml = !distributed ? '' : `<div class="omp-ranks" style="--cols:${Math.min(P, 2)}">${Array.from({ length: P }, (_, r) => `
-        <section class="omp-rank" aria-label="Rank ${r} memory"${ctx.T === 1 ? ` style="--tc:var(--t${r})"` : ''}>
+        <section class="omp-rank" data-rank="${r}" aria-label="Rank ${r} memory"${ctx.T === 1 ? ` style="--tc:var(--t${r})"` : ''}>
           <p class="omp-rank-head"><b>R${r}</b><span>own memory &middot; rows ${realRows[r * ctx.T].lo}–${realRows[r * ctx.T + ctx.T - 1].hi}</span><span class="omp-rank-b">copy of B</span></p>
           <div class="omp-rank-mats">${['a', 'c'].map((m) => `
             <div class="omp-rank-grid" data-rm="${m}"><span class="omp-tag" style="grid-row:1 / span ${M / P}">${m.toUpperCase()}</span>${rankCells(r, m)}</div>`).join('')}
@@ -297,6 +370,8 @@
     stage.className = 'stage omp';
     stage.innerHTML = `
       <p class="omp-model">Model: 8&times;8 sample numbers. The real run multiplies ${N}&times;${N} random doubles. One model row = ${N / M} real rows.</p>
+      <nav class="omp-chapters" aria-label="Chapters">${CHAPTERS
+        .map((name, x) => `<button type="button" data-ch="${x}">${name}</button>`).join('')}</nav>
       ${ranksHtml}
       <div class="omp-mats">
         <figure class="omp-mat">
@@ -335,6 +410,7 @@
     const grid = (m) => [...stage.querySelectorAll(`.omp-grid[data-m="${m}"] .omp-cell`)];
     const el = { a: grid('a'), b: grid('b'), c: grid('c') };
     const rankEl = [...stage.querySelectorAll('.omp-rank-grid .omp-cell')];
+    const rankBoxes = [...stage.querySelectorAll('.omp-rank')];
 
     const lanesEl = $('.omp-lanes');
     lanesEl.innerHTML = labels.map((lab, t) => `
@@ -353,70 +429,91 @@
     const scrub = $('.omp-scrub');
     const playBtn = $('.omp-play');
 
-    // The cell worker t computes at the current step, or null (split, or it already finished).
-    const hotOf = (t) => (s >= 1 && s <= cells[t].length ? cells[t][s - 1] : null);
+    // The unit worker t processes at the current step, or null (split, or it already finished).
+    const hotOf = (t) => (s >= 1 && s <= units[t].length ? units[t][s - 1] : null);
+    const span = (a, b) => (a === b ? `${a}` : `${a}–${b}`);
 
     function render() {
       const { ch, local } = locate(g);
-      s = ch === 3 ? local + 1 : 0;
+      s = ch === 3 ? local + 1 : ch === 4 ? L : 0;
+      const sent = ch === 4 ? (distributed ? local : P - 1) : -1; // ④: ranks 0..sent are gathered on the root
       // role=status speaks on step and pause only, not on every step while playing
       phaseEl.setAttribute('aria-live', playing ? 'off' : 'polite');
       const kNow = ch === 2 ? local : -1;   // ②: row i of A and column j of B are read, pair k is live
       const pi = cellPick.i * M + cellPick.j;
       const sums = sumsFor(cellPick.i, cellPick.j);
-      const filled = new Uint8Array(M * M);
-      cells.forEach((list, t) => { for (let n = 0; n < Math.min(s, list.length); n++) filled[list[n].i * M + list[n].j] = 1; });
+      const shown = shownAt(s);
 
+      // ③: what every (followed) worker touches this step: its C cells, the A and B entries they read.
       const hotC = new Uint8Array(M * M);
-      const readRow = new Uint8Array(M);
-      const readCol = new Uint8Array(M);
+      const readA = new Uint8Array(M * M);
+      const readB = new Uint8Array(M * M);
       for (let t = 0; t < W; t++) {
-        const h = hotOf(t);
+        const h = ch === 3 ? hotOf(t) : null;
         if (!h || (focus !== null && focus !== t)) continue;
-        hotC[h.i * M + h.j] = 1;
-        readRow[h.i] = 1;
-        readCol[h.j] = 1;
+        for (let i = h.i0; i <= h.i1; i++) {
+          for (let j = h.j0; j <= h.j1; j++) hotC[i * M + j] = 1;
+          for (let k = h.k0; k <= h.k1; k++) readA[i * M + k] = 1;
+        }
+        for (let k = h.k0; k <= h.k1; k++) for (let j = h.j0; j <= h.j1; j++) readB[k * M + j] = 1;
       }
+
+      stage.querySelectorAll('.omp-chapters [data-ch]').forEach((b) => {
+        if (Number(b.dataset.ch) === ch - 1) b.setAttribute('aria-current', 'step');
+        else b.removeAttribute('aria-current');
+      });
 
       for (let x = 0; x < M * M; x++) {
         const r = Math.floor(x / M);
         const c = x % M;
         const dim = ch !== 2 && focus !== null && owners[r] !== focus; // ② is about one cell, never dimmed
         const here = ch === 2 && x === pi;
-        el.a[x].classList.toggle('read', ch === 2 ? r === cellPick.i : !!readRow[r]);
+        el.a[x].classList.toggle('read', ch === 2 ? r === cellPick.i : !!readA[x]);
         el.a[x].classList.toggle('k-now', ch === 2 && r === cellPick.i && c === kNow);
         el.a[x].classList.toggle('dim', dim);
-        el.b[x].classList.toggle('read', ch === 2 ? c === cellPick.j : !!readCol[c]);
+        el.b[x].classList.toggle('read', ch === 2 ? c === cellPick.j : !!readB[x]);
         el.b[x].classList.toggle('k-now', ch === 2 && c === cellPick.j && r === kNow);
+        // MPI/Hybrid: the root's C holds nothing until MPI_Gatherv in ④; ③ happens in the rank boxes.
+        const rank = rankOf(owners[r]);
+        const got = distributed ? rank <= sent : shown.kDone[x] > 0;
+        const final = distributed ? got : shown.kDone[x] === M;
         const cc = el.c[x];
-        cc.classList.toggle('filled', !!filled[x] || (here && kNow === M - 1));
-        cc.classList.toggle('hot-c', !!hotC[x] || here);
+        const sumHere = here && !distributed; // MPI/Hybrid: ②'s running sum lives in the rank box
+        cc.classList.toggle('filled', final || (sumHere && kNow === M - 1));
+        cc.classList.toggle('partial', got && !final && !here);
+        cc.classList.toggle('hot-c', (!distributed && !!hotC[x]) || here);
+        cc.classList.toggle('arrive', distributed && ch === 4 && rank === sent);
         cc.classList.toggle('dim', dim);
-        cc.textContent = filled[x] ? C[x] : here ? sums[kNow] : '';
+        cc.textContent = sumHere ? sums[kNow] : !got ? '' : distributed ? C[x] : shown.val[x];
       }
 
       lanes.forEach((ln, t) => {
-        const len = cells[t].length;
+        const len = units[t].length;
         const done = s >= len;
         ln.style.setProperty('--w', (Math.min(s, len) / len).toFixed(3));
         ln.setAttribute('aria-pressed', String(focus === t));
         ln.classList.toggle('dim', focus !== null && focus !== t);
         ln.classList.toggle('done', done);
         const h = hotOf(t);
-        ln.querySelector('.omp-status').textContent = s === 0
-          ? `${len} cells to compute`
-          : s >= L
-            ? 'done'
-            : done && !h
-              ? V.wait
-              : `cell ${s}/${len} · C[${h.i}][${h.j}]`;
+        ln.querySelector('.omp-status').textContent = ch === 4
+          ? V.joinLane(ctx, rankOf(t), sent)
+          : s === 0
+            ? `${n(len, blocked ? 'tile' : 'cell')} to compute`
+            : s >= L
+              ? 'done'
+              : done && !h
+                ? V.wait
+                : blocked
+                  ? `tile ${s}/${len} · k ${span(h.k0, h.k1)}`
+                  : `cell ${s}/${len} · C[${h.i0}][${h.j0}]`;
       });
 
-      renderRanks(filled);
-      phaseEl.textContent = s === 0 ? V.split(ctx) : s >= L ? V.join(ctx) : V.compute(ctx);
+      renderRanks(shown, hotC, readA, ch === 4 ? sent : -1, ch === 2 ? { x: pi, sum: sums[kNow], done: kNow === M - 1 } : null);
+      phaseEl.textContent = ch === 4 ? V.join(ctx, sent) : s === 0 ? V.split(ctx) : V.compute(ctx);
 
       countEl.innerHTML = `<b>${g}</b> / ${TOTAL} steps`;
       scrub.value = g;
+      scrub.setAttribute('aria-valuetext', `Step ${g} of ${TOTAL}, ${CHAPTERS[ch - 1]}`);
       stage.classList.toggle('playing', playing);
       playBtn.innerHTML = playing ? ICON.pause : ICON.play;
       playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
@@ -460,29 +557,39 @@
         return;
       }
       const t = focus;
-      const len = cells[t].length;
+      const len = units[t].length;
       const { lo, hi } = realRows[t];
       const mr = modelRows[t];
       const code = V.code(ctx, t, lo, hi, realRows[t - (t % ctx.T)].lo);
-      const h = hotOf(t);
+      const { ch, local } = locate(g);
+      const h = ch === 3 ? hotOf(t) : null;
       let now;
-      if (s === 0) now = `It has ${len} cells of C to compute, one per step.`;
-      else if (h) now = `Step ${s}: <span class="omp-formula">C[${h.i}][${h.j}] = &Sigma;<sub>k</sub> A[${h.i}][k]&middot;B[k][${h.j}] = <b>${C[h.i * M + h.j]}</b></span> (row ${h.i} of A against column ${h.j} of B).`;
-      else if (s >= L) now = `${labels[t]} ${V.joined}`;
-      else now = `${labels[t]}: ${V.wait}.`;
+      if (ch === 4) now = `${labels[t]}: ${V.joinLane(ctx, rankOf(t), distributed ? local : P - 1)}.`;
+      else if (s === 0) now = `It has ${n(len, blocked ? 'tile' : 'cell')} of C to compute, one per step.`;
+      else if (h && blocked) {
+        const [I, J, K] = [span(h.i0, h.i1), span(h.j0, h.j1), span(h.k0, h.k1)];
+        now = `Tile ${s} of ${len} (ii ${h.i0}, kk ${h.k0}, jj ${h.j0}): <span class="omp-formula">C[${I}][${J}] += A[${I}][${K}]&middot;B[${K}][${J}]</span> &mdash; ${h.k1 === M - 1 ? 'the last k tile, so these cells are now final.' : `a partial sum; k ${h.k1 + 1}–${M - 1} are still to come.`}`;
+      } else if (h) now = `Step ${s}: <span class="omp-formula">C[${h.i0}][${h.j0}] = &Sigma;<sub>k</sub> A[${h.i0}][k]&middot;B[k][${h.j0}] = <b>${C[h.i0 * M + h.j0]}</b></span> (row ${h.i0} of A against column ${h.j0} of B).`;
+      else now = `${labels[t]}: ${s >= L ? 'done' : V.wait}.`;
       const rowsTxt = mr.lo === mr.hi ? `row ${mr.lo}` : `rows ${mr.lo}–${mr.hi}`;
       detailEl.innerHTML = `<p><b style="color:var(--t${t})">${labels[t]}</b> owns model ${rowsTxt} = real rows <b>${lo}–${hi}</b> of C (${hi - lo + 1} of ${N}). ${now}</p><pre>${code}</pre><p>${V.reads}</p>`;
     }
 
-    // Rank boxes (MPI / Hybrid): their rows of C fill in step with the main C.
-    function renderRanks(filled) {
+    // Rank boxes (MPI / Hybrid): ③ happens here, in each rank's own C_local; in ④ the box whose
+    // rows MPI_Gatherv is copying to the root now is marked. two = ②'s cell { x, sum, done } or null.
+    function renderRanks(shown, hotC, readA, sent, two) {
+      rankBoxes.forEach((box) => box.classList.toggle('sending', Number(box.dataset.rank) === sent));
       rankEl.forEach((cell) => {
         const r = Number(cell.dataset.r);
         const x = r * M + Number(cell.dataset.c);
         cell.classList.toggle('dim', focus !== null && owners[r] !== focus);
-        if (cell.parentNode.dataset.rm !== 'c') return;
-        cell.classList.toggle('filled', !!filled[x]);
-        cell.textContent = filled[x] ? C[x] : '';
+        if (cell.parentNode.dataset.rm !== 'c') { cell.classList.toggle('read', !!readA[x]); return; }
+        const d = shown.kDone[x];
+        const here = two && two.x === x;
+        cell.classList.toggle('filled', d === M || (here && two.done));
+        cell.classList.toggle('partial', d > 0 && d < M);
+        cell.classList.toggle('hot-c', !!hotC[x] || !!here);
+        cell.textContent = here ? two.sum : d ? shown.val[x] : '';
       });
     }
 
@@ -527,6 +634,8 @@
 
     // onclick (not addEventListener): the stage element outlives each mount.
     stage.onclick = (e) => {
+      const chap = e.target.closest('[data-ch]');
+      if (chap) { pause(); setStep(chStart[Number(chap.dataset.ch)]); return; }
       const act = e.target.closest('[data-act]');
       if (act) {
         const a = act.dataset.act;
